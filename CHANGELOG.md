@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation — C and C++ in the Action docs and the Japanese and Chinese READMEs
+
+- `docs/github-action.md` now says how to analyze C and C++ with the Action: the `multilang` input row notes that they also need `experimental: [c-cpp]` in `.hefesto.yaml`, and a new section "C and C++ (experimental)" shows the `.hefesto.yaml` list and the workflow. `README.ja.md` and `README.zh-CN.md` now mention C and C++ as experimental (off by default) in the Action paragraph and in the language list, as `README.md` does. Docs only.
+
 ### Added — Action smoke test for C and C++ through `.hefesto.yaml`
 
 - The GitHub Action has no input for experimental features. C and C++ are analyzed in the Action when the repository's nearest `.hefesto.yaml` lists `experimental: [c-cpp]` (add `lang-security` for CC001-CC004) and the workflow sets `multilang: 'true'`; the Action's `hefesto analyze` reads that file. New job `smoke-c-cpp` in `.github/workflows/action-smoke.yml` checks it: a `gets()` call under `.github/action-smoke/c-cpp/` fails `fail_on: HIGH` with CC001 in the SARIF, and the same file outside that config is not found. Not a required check (it downloads the C grammar). `docs/c-cpp.md`, `README.md` and `.github/action-smoke/README.md` describe the setup. No change to the Action or the analyzer.
