@@ -53,7 +53,7 @@ jobs:
           sarif: 'true'
 ```
 
-检查结果显示在 **Security > Code scanning** 和 PR 注释中。`@v4` 跟随所有 4.x 版本；如需固定版本，请使用 `artvepa80/Agents-Hefesto@v4.22.0` 或提交 SHA。Action 分析的格式与 `hefesto analyze` 相同：Python、YAML、Terraform、Shell、Dockerfile、SQL、PowerShell、JSON、TOML、Makefile、Groovy、COBOL、CloudFormation、ARM、Helm 和 Serverless，以及漂移检查；TypeScript、JavaScript、Java、Go、Rust 和 C# 需要在 Action 中设置 `multilang: 'true'`（可选开启），或使用 CLI 并执行 `pip install "hefesto-ai[multilang]"`。
+检查结果显示在 **Security > Code scanning** 和 PR 注释中。`@v4` 跟随所有 4.x 版本；如需固定版本，请使用 `artvepa80/Agents-Hefesto@v4.22.0` 或提交 SHA。Action 分析的格式与 `hefesto analyze` 相同：Python、YAML、Terraform、Shell、Dockerfile、SQL、PowerShell、JSON、TOML、Makefile、Groovy、COBOL、CloudFormation、ARM、Helm 和 Serverless，以及漂移检查；TypeScript、JavaScript、Java、Go、Rust 和 C# 需要在 Action 中设置 `multilang: 'true'`（可选开启），或使用 CLI 并执行 `pip install "hefesto-ai[multilang]"`。C 和 C++（实验性）还需要在仓库的 `.hefesto.yaml` 中设置 `experimental: [c-cpp]`；Action 没有对应的输入（[docs/c-cpp.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/c-cpp.md)）。
 
 ## 检查内容（示例）
 
@@ -112,6 +112,7 @@ MCP 客户端通过 stdio 启动它。请在 `HEFESTO_MCP_ROOT` 中传入项目�
 ## 支持的语言
 
 - 代码：Python（原生 AST，完整支持）、TypeScript、JavaScript、Java、Go、Rust、C#（TreeSitter，需要 `[multilang]`）
+- C、C++（实验性，默认关闭）：使用 `--experimental c-cpp` 或在 `.hefesto.yaml` 中设置 `experimental: [c-cpp]` 开启（需要 `[multilang]`）。使用 `--experimental c-cpp,lang-security` 时还会运行 C/C++ 安全规则 CC001–CC004。详情：[docs/c-cpp.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/c-cpp.md)
 - `hefesto analyze` 运行的 DevOps 与云格式：YAML、Terraform、Shell、Dockerfile、SQL、PowerShell、JSON、TOML、Makefile、Groovy、COBOL（16 条免费规则，COBOL001–COBOL016）、CloudFormation、ARM、Helm、Serverless。后缀重叠时的优先级见 [docs/design/devops-analyzers-wiring.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/design/devops-analyzers-wiring.md)。
 
 ## 遥测
