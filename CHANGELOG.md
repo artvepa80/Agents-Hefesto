@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — tests: cold-cache C# fixture on `tree-sitter-language-pack` 1.23.x
+
+- The `isolated_pack_cache` fixture in `tests/test_treesitter_parser.py` called `configure(cache_dir=...)`, which 1.23.x no longer accepts (it takes a `PackConfig`), so `test_csharp_parses_with_cold_cache` errored at setup. The fixture now uses `configure(PackConfig(cache_dir=...))` when the pack has it and the `cache_dir=` keyword on older packs. On both APIs, resetting with `configure(None)` / `configure(cache_dir=None)` left the pack pointed at the test's tmp dir, so the fixture now saves `cache_dir()` first and puts it back explicitly. A new test checks that `cache_dir()` is unchanged after the redirect. Test-only; no change to the analyzer. Closes #232.
+
 ### Documentation — C and C++ in the Action docs and the Japanese and Chinese READMEs
 
 - `docs/github-action.md` now says how to analyze C and C++ with the Action: the `multilang` input row notes that they also need `experimental: [c-cpp]` in `.hefesto.yaml`, and a new section "C and C++ (experimental)" shows the `.hefesto.yaml` list and the workflow. `README.ja.md` and `README.zh-CN.md` now mention C and C++ as experimental (off by default) in the Action paragraph and in the language list, as `README.md` does. Docs only.
