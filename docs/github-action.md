@@ -19,6 +19,45 @@ findings to GitHub code scanning as SARIF 2.1.0.
   reaches a workflow only through a ref that contains it: `@v4.15.0` keeps the
   exclusion bug fixed in 4.15.1, `@v4` gets the fix.
 
+## Pilot: report first, then enforce
+
+For the first pass, run the pinned CLI from the repository root in a virtual
+environment. Leave out `--fail-on` for report-only analysis. The exit status does not
+verify coverage: without a threshold, the zero-files and not-analyzed gate
+checks do not fail the run.
+
+```bash
+python -m pip install 'hefesto-ai==4.22.0'
+HEFESTO_TELEMETRY=0 hefesto analyze . --severity LOW
+```
+
+Use `'hefesto-ai[multilang]==4.22.0'` instead if you need TypeScript,
+JavaScript, Java, Go, Rust, or C# coverage. Before interpreting findings, inventory the files you expect to
+analyze by language and compare that with `Files analyzed: N`. If the total
+looks right but coverage by language is unclear, run the CLI against one known
+file per expected language. Read the warnings and the `Not analyzed` list for
+skipped files, including missing parsers. Investigate any mismatch before
+continuing; zero analyzed files is not a clean result.
+
+When the report covers the intended files and the team understands the
+findings, add a separate check on a pilot pull request. Use the pinned Action
+with an explicit threshold, for example:
+
+```yaml
+- uses: artvepa80/Agents-Hefesto@v4.22.0
+  with:
+    target: '.'
+    fail_on: 'CRITICAL'
+    telemetry: '0'
+    sarif: 'false'
+```
+
+For the extra languages above, also set `multilang: 'true'`. An omitted or
+blank `fail_on` still means `CRITICAL`; the Action is not report-only. Keep
+the pilot check non-required in the target branch's rules. Read the log to
+distinguish a policy finding from an empty or incomplete analysis. Make the
+check required only after the team can explain both pass and fail results.
+
 ## How it runs
 
 The Action is a composite action with three steps:
