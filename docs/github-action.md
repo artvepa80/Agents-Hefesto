@@ -59,7 +59,7 @@ That image is still in the repository for running the same entrypoint with
 | `sarif_file` | `hefesto.sarif` | Where the SARIF file is written (relative to the workspace) |
 | `upload_sarif` | `true` | With `sarif: true`, `false` writes the file without uploading it |
 | `sarif_category` | `hefesto` | Code scanning category (use one per Hefesto job in the same repository) |
-| `multilang` | `false` | Opt-in. `true`/`1`/`yes`: install the `[multilang]` extra too, so TypeScript, JavaScript, Java, Go, Rust and C# files are analyzed (see below) |
+| `multilang` | `false` | Opt-in. `true`/`1`/`yes`: install the `[multilang]` extra too, so TypeScript, JavaScript, Java, Go, Rust and C# files are analyzed (see below). C and C++ (experimental) also need `experimental: [c-cpp]` in `.hefesto.yaml` |
 | `telemetry` | `0` | Opt-in telemetry (anonymous Action ping, pseudonymous CLI events), see the README |
 
 ### Runs that analyze no files
@@ -120,6 +120,33 @@ grammar cannot be downloaded or loaded is listed as not analyzed and fails
     fail_on: 'CRITICAL'
     multilang: 'true'
 ```
+
+### C and C++ (experimental)
+
+C and C++ are experimental and off by default, and the Action has no input
+for experimental features. The Action runs `hefesto analyze`, which reads the
+`.hefesto.yaml` nearest to `target`, so list them there and set
+`multilang: 'true'`:
+
+```yaml
+# .hefesto.yaml in the analyzed repository
+experimental:
+  - c-cpp
+  - lang-security   # optional: the C/C++ security rules CC001-CC004
+```
+
+```yaml
+- uses: artvepa80/Agents-Hefesto@v4
+  with:
+    target: '.'
+    multilang: 'true'
+```
+
+Without the `experimental` list, C and C++ files are not found, so a workflow
+on `@v4` does not start analyzing them. `lang-security` also turns on the
+experimental C#, Go and Rust security rules. Job `smoke-c-cpp` in
+`.github/workflows/action-smoke.yml` runs this setup on every pull request.
+Details: [docs/c-cpp.md](c-cpp.md).
 
 ## Outputs
 

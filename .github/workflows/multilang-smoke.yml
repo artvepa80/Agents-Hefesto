@@ -7,12 +7,14 @@
 # This job is INTENTIONALLY narrow — it does NOT validate:
 #   - Hefesto's `meta.parser_failures` surfacing (see test_parser_failures.py)
 #   - `HAS_MULTILANG=False` graceful degradation when the extra is absent
-#   - Hefesto's TreeSitterParser wrapper (redundant with integration tests)
+#   - Hefesto's TreeSitterParser wrapper, except in the last step (below)
 #   - The bridge to PRO (`hefesto.pro_optional`)
 #
 # One exception: the last step runs the unit tests that need real grammars
 # (they `importorskip("tree_sitter_language_pack")`, so lint-and-test, which
-# installs only [dev,lint], skips them). Today: EVAL_USAGE from the syntax tree.
+# installs only [dev,lint], skips them). Today: EVAL_USAGE from the syntax tree,
+# and tests/test_treesitter_parser.py (TreeSitterParser), including the
+# cold-cache C# test, which downloads the grammar into a tmp cache.
 #
 # Naming map (three names exist for C# in this codebase; do not "correct" them):
 #   - `Language.CSHARP.value`                                    = "csharp"
@@ -139,7 +141,7 @@ jobs:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
           pip install -e ".[multilang,dev]"
-          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py
+          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py
 
   multilang-smoke-required:
     # Single required check for branch protection: depends on the whole

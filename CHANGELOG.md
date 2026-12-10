@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — tests and CI: cold-cache C# fixture on `tree-sitter-language-pack` 1.23.x, now run in CI
+
+- The `isolated_pack_cache` fixture in `tests/test_treesitter_parser.py` called `configure(cache_dir=...)`, which 1.23.x no longer accepts (it takes a `PackConfig`), so `test_csharp_parses_with_cold_cache` errored at setup. The fixture now uses `configure(PackConfig(cache_dir=...))` when the pack has it and the `cache_dir=` keyword on older packs. On both APIs, resetting with `configure(None)` / `configure(cache_dir=None)` left the pack pointed at the test's tmp dir, so the fixture now saves `cache_dir()` first and puts it back explicitly. A new test checks that `cache_dir()` is unchanged after the redirect. No change to the analyzer. Closes #232.
+- CI now runs `tests/test_treesitter_parser.py`. It was in no CI job with the language pack installed: `lint-and-test` installs only `[dev,lint]`, so `pytest.importorskip` skips the whole file, and the `multilang-smoke` grammar tests were a fixed list of four other files. That is how the error above went unnoticed. The file is now in that list in `.github/workflows/multilang-smoke.yml` (Python 3.11 and 3.15 on every pull request and push to `main`) and in the weekly full matrix (3.11 to 3.15). The cold-cache C# test downloads the grammar into a tmp cache, so that job now needs the network for one more download.
+- `tests/test_multilang_smoke_workflow.py` fails if `tests/test_treesitter_parser.py` drops out of that grammar-test list in `multilang-smoke.yml` or `weekly-full-matrix.yml`, so it cannot drop out of that list again unnoticed.
+- That test now also collects the grammar step's exact pytest command in a subprocess (`--collect-only`, with the repository's `pytest` configuration) and fails unless `test_isolated_pack_cache_restores_cache_dir` and `test_csharp_parses_with_cold_cache` are both collected, so `-m`, `-k` or `--deselect` in the command or in `addopts` cannot drop them silently; it also fails if `PYTEST_ADDOPTS` is set for that job.
+
+### Documentation — C and C++ in the Action docs and the Japanese and Chinese READMEs
+
+- `docs/github-action.md` now says how to analyze C and C++ with the Action: the `multilang` input row notes that they also need `experimental: [c-cpp]` in `.hefesto.yaml`, and a new section "C and C++ (experimental)" shows the `.hefesto.yaml` list and the workflow. `README.ja.md` and `README.zh-CN.md` now mention C and C++ as experimental (off by default) in the Action paragraph and in the language list, as `README.md` does. Docs only.
+
+### Added — Action smoke test for C and C++ through `.hefesto.yaml`
+
+- The GitHub Action has no input for experimental features. C and C++ are analyzed in the Action when the repository's nearest `.hefesto.yaml` lists `experimental: [c-cpp]` (add `lang-security` for CC001-CC004) and the workflow sets `multilang: 'true'`; the Action's `hefesto analyze` reads that file. New job `smoke-c-cpp` in `.github/workflows/action-smoke.yml` checks it: a `gets()` call under `.github/action-smoke/c-cpp/` fails `fail_on: HIGH` with CC001 in the SARIF, and the same file outside that config is not found. Not a required check (it downloads the C grammar). `docs/c-cpp.md`, `README.md` and `.github/action-smoke/README.md` describe the setup. No change to the Action or the analyzer.
+
 - RS003 (`--experimental lang-security`) follows a string built in the same function into `Command::new` on `sh`/`bash` with `-c`. The build is `format!` with a non-constant hole, or `+=` / `push_str` of such a value, including `&cmd`, `cmd.as_str()` and `.args(["-c", &cmd])`. The last `=` wins; one `if` or `match` branch that builds the string is enough; the nearest `let` wins. A literal, `String::from` of a literal, `concat!` of literals, a parameter, and a value returned from another function or closure are not reported. A `format!` written in the same call chain is unchanged. The rule stays experimental.
 
 ### Upgrade notes
