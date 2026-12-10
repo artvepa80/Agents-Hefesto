@@ -2,15 +2,17 @@
 
 ``weekly-full-matrix.yml`` copies the ``lint-and-test`` steps of ``ci.yml``
 and the ``multilang-smoke`` steps of ``multilang-smoke.yml``. These tests
-fail when one side changes without the other.
+fail when one side changes without the other or both drop the parser tests.
 """
 
+import shlex
 from pathlib import Path
 
 import yaml
 
 WORKFLOWS = Path(__file__).parents[1] / ".github" / "workflows"
 ALL_PYTHONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
+PARSER_TEST = "tests/test_treesitter_parser.py"
 
 # Steps the weekly copy leaves out on purpose.
 CI_ONLY_STEPS = {"Commit metadata (PR range)", "Upload coverage"}
@@ -60,6 +62,39 @@ def test_multilang_smoke_steps_match():
         "fail-fast": False,
         "matrix": {"python-version": ALL_PYTHONS},
     }
+
+
+def _runs_parser_tests(script: str) -> bool:
+    """Match the parser file in pytest's argv, not in comments or other commands."""
+    for line in script.replace("\\\n", "").splitlines():
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        argv = []
+        for token in lexer:
+            if token and all(char in lexer.punctuation_chars for char in token):
+                break
+            argv.append(token)
+        if argv[:3] == ["python", "-m", "pytest"] and PARSER_TEST in argv[3:]:
+            return True
+    return False
+
+
+def test_grammar_steps_keep_treesitter_parser() -> None:
+    """Parity alone passes if both workflows accidentally drop the parser tests."""
+    missing = []
+    for workflow, job in [
+        ("multilang-smoke.yml", "multilang-smoke"),
+        ("weekly-full-matrix.yml", "multilang-smoke-full"),
+    ]:
+        steps = _load(workflow)["jobs"][job]["steps"]
+        commands = [
+            step.get("run", "")
+            for step in steps
+            if step.get("name") == "Unit tests that need the grammars"
+        ]
+        if not any(_runs_parser_tests(command) for command in commands):
+            missing.append(workflow)
+    assert not missing, f"Grammar pytest command must include {PARSER_TEST}: {missing}"
 
 
 def test_weekly_jobs_run_only_on_main():
