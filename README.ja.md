@@ -53,7 +53,7 @@ jobs:
           sarif: 'true'
 ```
 
-検出結果は **Security > Code scanning** と PR のアノテーションに表示されます。`@v4` はすべての 4.x リリースに追従します。バージョンを固定する場合は `artvepa80/Agents-Hefesto@v4.22.0` またはコミット SHA を指定してください。Action は `hefesto analyze` と同じ形式を解析します：Python、YAML、Terraform、Shell、Dockerfile、SQL、PowerShell、JSON、TOML、Makefile、Groovy、COBOL、CloudFormation、ARM、Helm、Serverless とドリフトチェック。TypeScript、JavaScript、Java、Go、Rust、C# には、Action で `multilang: 'true'`（オプトイン）か、CLI で `pip install "hefesto-ai[multilang]"` が必要です。
+検出結果は **Security > Code scanning** と PR のアノテーションに表示されます。`@v4` はすべての 4.x リリースに追従します。バージョンを固定する場合は `artvepa80/Agents-Hefesto@v4.22.0` またはコミット SHA を指定してください。Action は `hefesto analyze` と同じ形式を解析します：Python、YAML、Terraform、Shell、Dockerfile、SQL、PowerShell、JSON、TOML、Makefile、Groovy、COBOL、CloudFormation、ARM、Helm、Serverless とドリフトチェック。TypeScript、JavaScript、Java、Go、Rust、C# には、Action で `multilang: 'true'`（オプトイン）か、CLI で `pip install "hefesto-ai[multilang]"` が必要です。C と C++（実験的）は、さらにリポジトリの `.hefesto.yaml` に `experimental: [c-cpp]` が必要です。Action にはそのための入力はありません（[docs/c-cpp.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/c-cpp.md)）。
 
 ## 検出内容（例）
 
@@ -112,6 +112,7 @@ MCP クライアントは stdio でこれを起動します。プロジェクト
 ## 対応言語
 
 - コード：Python（ネイティブ AST、フルサポート）、TypeScript、JavaScript、Java、Go、Rust、C#（TreeSitter、`[multilang]` が必要）
+- C、C++（実験的、デフォルトでは無効）：`--experimental c-cpp`、または `.hefesto.yaml` の `experimental: [c-cpp]` で有効になります（`[multilang]` が必要）。`--experimental c-cpp,lang-security` では C/C++ のセキュリティルール CC001–CC004 も実行されます。詳細：[docs/c-cpp.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/c-cpp.md)
 - `hefesto analyze` が実行する DevOps / クラウドフォーマット：YAML、Terraform、Shell、Dockerfile、SQL、PowerShell、JSON、TOML、Makefile、Groovy、COBOL（無料ルール 16 個、COBOL001–COBOL016）、CloudFormation、ARM、Helm、Serverless。接尾辞が重なるときの優先順位は [docs/design/devops-analyzers-wiring.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/design/devops-analyzers-wiring.md)。
 
 ## テレメトリ
