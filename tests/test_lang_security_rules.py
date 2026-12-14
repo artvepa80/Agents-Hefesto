@@ -435,6 +435,36 @@ GO_SQL = [
     (_go("db.Exec(fmt.Sprintf(\"SELECT setval('%s', 1)\", a))"), []),
     (_go('db.Exec(fmt.Sprintf("PRAGMA table_info(%s)", a))'), []),
     (_go('db.Exec(fmt.Sprintf("VACUUM %s", a))'), []),
+    # Catalog lookups put a table or schema name in the quotes, not a user value.
+    (
+        _go(
+            'q := fmt.Sprintf("SELECT sql FROM sqlite_master '
+            "WHERE tbl_name='%s' and type='table'\", a)\n"
+            "db.Query(q)"
+        ),
+        [],
+    ),
+    (_go("db.Query(fmt.Sprintf(\"SELECT name FROM sqlite_schema WHERE name='%s'\", a))"), []),
+    (_go("db.Query(fmt.Sprintf(\"SELECT sql FROM sqlite_temp_master WHERE name='%s'\", a))"), []),
+    (
+        _go(
+            'db.Query(fmt.Sprintf("SELECT column_name FROM information_schema.columns '
+            "WHERE table_name='%s'\", a))"
+        ),
+        [],
+    ),
+    (
+        _go(
+            'db.Query(fmt.Sprintf("SELECT relname FROM pg_catalog.pg_class '
+            "WHERE relname='%s'\", a))"
+        ),
+        [],
+    ),
+    # Only the catalog names themselves: a table that merely contains "schema" is still a value.
+    (
+        _go("db.Query(fmt.Sprintf(\"SELECT id FROM schema_migrations WHERE version='%s'\", a))"),
+        _GO005,
+    ),
     (_go('const q = "SELECT id FROM t"\ndb.Query(q)'), []),
     (_go('db.Query("SELECT id FROM t WHERE id=1")'), []),
     (_go('db.Query(fmt.Sprintf("SELECT id FROM t WHERE id=%s", "1"))'), []),

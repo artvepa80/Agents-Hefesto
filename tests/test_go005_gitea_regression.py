@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from scripts.go005_gitea_regression import (
-    KEPT,
+    CATALOG,
     RESULT,
     SHA,
     SITES,
@@ -30,13 +30,13 @@ from scripts.go005_gitea_regression import (
 pytest.importorskip("tree_sitter_language_pack")
 
 
-def test_retired_go002_site_list_has_57_lines_and_omits_the_kept_hit() -> None:
+def test_retired_go002_site_list_has_57_lines_and_omits_the_catalog_hit() -> None:
     text = SITES.read_text(encoding="utf-8")
     assert f"sha: {SHA}" in text
     rows = load_sites()
     assert len(rows) == 57
     assert len(set(rows)) == 57
-    assert KEPT not in {f"{rel}:{line}" for rel, line in rows}
+    assert CATALOG not in {f"{rel}:{line}" for rel, line in rows}
 
 
 def test_recorded_gitea_result_has_zero_go005_on_retired_sites() -> None:
@@ -44,8 +44,8 @@ def test_recorded_gitea_result_has_zero_go005_on_retired_sites() -> None:
     assert f"sha: {SHA}" in text
     assert "retired_sites: 57" in text
     assert "go005_on_retired_sites: 0" in text
-    assert f"kept_hit: {KEPT}" in text
-    assert "kept_hit_reported: true" in text
+    assert f"catalog_hit: {CATALOG}" in text
+    assert "catalog_hit_reported: false" in text
     assert "label: A=yes B=FP (internal table name)" in text
     assert len(SHA) == 40
     assert "CI does not fetch gitea" in text
@@ -60,7 +60,7 @@ def test_gitea_checkout_has_zero_go005_on_retired_sites() -> None:
     report = check(root)
     assert report["sha"] == SHA
     assert report["go005_on_retired_sites"] == []
-    assert report["kept_hit_reported"] is True
+    assert report["catalog_hit_reported"] is False
     assert report["missing_files"] == []
     assert report["retired_sites"] == 57
 

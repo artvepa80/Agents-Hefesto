@@ -469,6 +469,10 @@ _GO_SQL_ARG = {
 }
 _GO_SQL_START = re.compile(r"(?is)^\s*(SELECT|INSERT|UPDATE|DELETE)\b")
 _GO_SQL_MAINT = re.compile(r"(?i)\b(?:setval|PRAGMA|VACUUM)\b")
+# Catalog lookups: the quoted value is a table or schema name, not user data.
+_GO_SQL_CATALOG = re.compile(
+    r"(?i)\b(?:sqlite_master|sqlite_schema|sqlite_temp_master|information_schema|pg_catalog)\b"
+)
 _GO_PLACEHOLDER = re.compile(r"\?|\$\d+|@[A-Za-z_][A-Za-z0-9_]*")
 _GO_NON_SQL = re.compile(r"(?i)kubernetes|k8s\.io|clientset|docker|containerd|podman|kube")
 _GO_QUOTES = "'\""
@@ -651,6 +655,8 @@ def _go_sql_shaped(fact: _GoString) -> bool:
     if text is None or _HOLE not in text or fact.quote_ident_holes:
         return False
     if _GO_SQL_START.match(text) is None or _GO_SQL_MAINT.search(text):
+        return False
+    if _GO_SQL_CATALOG.search(text):
         return False
     if _has_placeholder(text) or _holes_only_in_in(text):
         return False

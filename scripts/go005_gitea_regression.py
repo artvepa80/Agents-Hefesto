@@ -5,8 +5,9 @@ The 57 file:line pairs live in
 ``tests/fixtures/go005/gitea_retired_go002_sites.txt``, pinned to gitea
 ``5c723ee0fd8954e11ebef8b2868745ee1e98e7f7`` (2026-11-03 pins.txt). GO005 must
 report none of those lines. ``modelmigration/base/db.go:348`` is not in the
-list and must stay reported. Its recorded label is
-``A=yes B=FP (internal table name)``. The script reads ``git rev-parse HEAD``
+list. It is a catalog lookup (``sqlite_master`` with an internal table name,
+recorded label ``A=yes B=FP (internal table name)``) and must not be reported
+either: GO005 skips catalog lookups. The script reads ``git rev-parse HEAD``
 in the checkout and exits with an error unless that value is this full SHA.
 
 CI does not fetch gitea. ``tests/fixtures/go005/gitea_retired_go002_result.txt``
@@ -27,8 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SITES = ROOT / "tests" / "fixtures" / "go005" / "gitea_retired_go002_sites.txt"
 RESULT = ROOT / "tests" / "fixtures" / "go005" / "gitea_retired_go002_result.txt"
 SHA = "5c723ee0fd8954e11ebef8b2868745ee1e98e7f7"
-KEPT = "modelmigration/base/db.go:348"
-KEPT_LABEL = "A=yes B=FP (internal table name)"
+CATALOG = "modelmigration/base/db.go:348"
+CATALOG_LABEL = "A=yes B=FP (internal table name)"
 
 
 class CheckoutPinError(RuntimeError):
@@ -84,14 +85,14 @@ def _go005_lines(root: Path, rel: str) -> set[int]:
 
 
 def check(root: Path, sites: list[tuple[str, int]] | None = None) -> dict[str, object]:
-    """Report GO005 lines that land on retired sites, and whether the kept hit remains."""
+    """Report GO005 lines that land on retired sites, and whether the catalog lookup is reported."""
     require_pin(root)
     chosen = load_sites() if sites is None else sites
     by_file: dict[str, set[int]] = defaultdict(set)
     for rel, line in chosen:
         by_file[rel].add(line)
-    kept_file, _, kept_line_text = KEPT.rpartition(":")
-    by_file[kept_file].add(int(kept_line_text))
+    catalog_file, _, catalog_line_text = CATALOG.rpartition(":")
+    by_file[catalog_file].add(int(catalog_line_text))
     found: dict[str, set[int]] = {}
     missing: list[str] = []
     for rel in sorted(by_file):
@@ -103,16 +104,16 @@ def check(root: Path, sites: list[tuple[str, int]] | None = None) -> dict[str, o
     hits = [
         f"{rel}:{line}"
         for rel, lines in sorted(by_file.items())
-        if rel != kept_file
+        if rel != catalog_file
         for line in sorted(lines & found.get(rel, set()))
     ]
-    kept_present = int(kept_line_text) in found.get(kept_file, set())
+    catalog_present = int(catalog_line_text) in found.get(catalog_file, set())
     return {
         "sha": SHA,
         "retired_sites": len(chosen),
         "go005_on_retired_sites": hits,
-        "kept_hit": KEPT,
-        "kept_hit_reported": kept_present,
+        "catalog_hit": CATALOG,
+        "catalog_hit_reported": catalog_present,
         "missing_files": missing,
     }
 
@@ -126,9 +127,9 @@ def format_result(report: dict[str, object]) -> str:
         f"sha: {report['sha']}",
         f"retired_sites: {report['retired_sites']}",
         f"go005_on_retired_sites: {len(hits)}",
-        f"kept_hit: {report['kept_hit']}",
-        f"kept_hit_reported: {str(report['kept_hit_reported']).lower()}",
-        f"label: {KEPT_LABEL}",
+        f"catalog_hit: {report['catalog_hit']}",
+        f"catalog_hit_reported: {str(report['catalog_hit_reported']).lower()}",
+        f"label: {CATALOG_LABEL}",
         "ci: CI does not fetch gitea. This file is the recorded result of",
         "scripts/go005_gitea_regression.py on a local checkout of the sha above.",
     ]
@@ -162,7 +163,7 @@ def main(argv: list[str]) -> int:
     ok = (
         report["retired_sites"] == 57
         and report["go005_on_retired_sites"] == []
-        and report["kept_hit_reported"] is True
+        and report["catalog_hit_reported"] is False
         and report["missing_files"] == []
     )
     return 0 if ok else 1
