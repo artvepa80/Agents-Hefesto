@@ -58,6 +58,15 @@ the pilot check non-required in the target branch's rules. Read the log to
 distinguish a policy finding from an empty or incomplete analysis. Make the
 check required only after the team can explain both pass and fail results.
 
+Leave `allow_no_files` and `allow_not_analyzed` unset during the pilot: they
+turn off the checks that fail an empty run or a file that could not be
+analyzed (see "Runs that analyze no files" and "Files that could not be
+analyzed" below). With `multilang` left at `'false'`, files in the extra
+languages are skipped rather than listed as not analyzed, so they do not fail
+the step either; the log only prints "Skipped N file(s) — parser unavailable
+for: <language>". Compare `Files analyzed` in the Action log with your
+inventory too.
+
 ## How it runs
 
 The Action is a composite action with three steps:

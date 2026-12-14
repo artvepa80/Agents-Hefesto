@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/test_multilang_smoke_workflow.py` fails if `tests/test_treesitter_parser.py` drops out of that grammar-test list in `multilang-smoke.yml` or `weekly-full-matrix.yml`, so it cannot drop out of that list again unnoticed.
 - That test now also collects the grammar step's exact pytest command in a subprocess (`--collect-only`, with the repository's `pytest` configuration) and fails unless `test_isolated_pack_cache_restores_cache_dir` and `test_csharp_parses_with_cold_cache` are both collected, so `-m`, `-k` or `--deselect` in the command or in `addopts` cannot drop them silently; it also fails if `PYTEST_ADDOPTS` is set for that job.
 
+### Documentation — report-first pilot in the Action docs
+
+- `docs/github-action.md` has a new section, "Pilot: report first, then enforce": run the pinned CLI without `--fail-on` first and check coverage yourself (the exit code does not, without a threshold), comparing `Files analyzed` and the `Not analyzed` list with the files you expect by language; then add the pinned Action with an explicit `fail_on` as a non-required check, without `allow_no_files` or `allow_not_analyzed`, and make it required only when the team can explain both pass and fail results. Docs only.
+
 ### Documentation — C and C++ in the Action docs and the Japanese and Chinese READMEs
 
 - `docs/github-action.md` now says how to analyze C and C++ with the Action: the `multilang` input row notes that they also need `experimental: [c-cpp]` in `.hefesto.yaml`, and a new section "C and C++ (experimental)" shows the `.hefesto.yaml` list and the workflow. `README.ja.md` and `README.zh-CN.md` now mention C and C++ as experimental (off by default) in the Action paragraph and in the language list, as `README.md` does. Docs only.
