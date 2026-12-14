@@ -9,31 +9,74 @@ Copyright (c) 2025 Narapa LLC, Miami, Florida
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 
-@pytest.fixture
-def isolated_pack_cache(tmp_path: Path):
-    """Redirect ``tree-sitter-language-pack``'s cache to ``tmp_path`` for the
-    duration of the test, then restore the default.
+@contextmanager
+def _isolated_pack_cache(tmp_path: Path) -> Iterator[Path]:
+    """Point ``tree-sitter-language-pack``'s cache at ``tmp_path``, then put the
+    previous cache dir back.
 
-    ``configure(cache_dir=...)`` is process-global state in the language pack;
-    leaving it pointed at a tmp dir would break unrelated tests, so we restore
-    on teardown via ``configure(cache_dir=None)``.
+    The cache dir is process-global state in the pack; leaving it on a tmp dir
+    would break unrelated tests. Two ``configure`` signatures are supported:
 
-    Skips automatically when the ``[multilang]`` extra is not installed.
+    - Packs that export ``PackConfig`` (e.g. 1.23.x):
+      ``configure(PackConfig(cache_dir=base))``. The pack appends its own
+      ``tree-sitter-language-pack/v<version>/libs`` to ``base``, and neither
+      ``configure(PackConfig())`` nor ``configure(None)`` restores the default.
+      The base is recovered by stripping that suffix from the saved
+      ``cache_dir()``.
+    - Older packs (e.g. 1.6.x): ``configure(cache_dir=path)`` sets the libs dir
+      itself, and ``configure(cache_dir=None)`` does not restore the default
+      either, so the saved ``cache_dir()`` is passed back.
     """
-    try:
-        from tree_sitter_language_pack import configure
-    except ImportError:
-        pytest.skip("[multilang] extra not installed; cannot isolate pack cache")
-    configure(cache_dir=str(tmp_path))
+    import tree_sitter_language_pack as pack
+
+    saved = Path(pack.cache_dir())
+    pack_config = getattr(pack, "PackConfig", None)
+    if pack_config is None:
+        pack.configure(cache_dir=str(tmp_path))
+        restore = {"cache_dir": str(saved)}
+    else:
+        pack.configure(pack_config(cache_dir=str(tmp_path)))
+        suffix = Path(pack.cache_dir()).relative_to(tmp_path)
+        base = saved.parents[len(suffix.parts) - 1] if suffix.parts else saved
+        restore = {"config": pack_config(cache_dir=str(base))}
     try:
         yield tmp_path
     finally:
-        configure(cache_dir=None)
+        pack.configure(**restore)
+
+
+@pytest.fixture
+def isolated_pack_cache(tmp_path: Path) -> Iterator[Path]:
+    """Cold, isolated pack cache for one test (see ``_isolated_pack_cache``).
+
+    Skips automatically when the ``[multilang]`` extra is not installed.
+    """
+    pytest.importorskip(
+        "tree_sitter_language_pack",
+        reason="[multilang] extra not installed; cannot isolate pack cache",
+    )
+    with _isolated_pack_cache(tmp_path) as path:
+        yield path
+
+
+def test_isolated_pack_cache_restores_cache_dir(tmp_path: Path) -> None:
+    """The cache redirect must not leak: after the context exits, the pack's
+    ``cache_dir()`` is exactly what it was before, on both ``configure`` APIs.
+    """
+    pack = pytest.importorskip("tree_sitter_language_pack")
+    before = pack.cache_dir()
+
+    with _isolated_pack_cache(tmp_path):
+        assert Path(pack.cache_dir()).is_relative_to(tmp_path)
+
+    assert pack.cache_dir() == before
 
 
 @pytest.mark.integration

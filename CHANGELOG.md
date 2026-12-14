@@ -7,12 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — tests and CI: cold-cache C# fixture on `tree-sitter-language-pack` 1.23.x, now run in CI
+
+- The `isolated_pack_cache` fixture in `tests/test_treesitter_parser.py` called `configure(cache_dir=...)`, which 1.23.x no longer accepts (it takes a `PackConfig`), so `test_csharp_parses_with_cold_cache` errored at setup. The fixture now uses `configure(PackConfig(cache_dir=...))` when the pack has it and the `cache_dir=` keyword on older packs. On both APIs, resetting with `configure(None)` / `configure(cache_dir=None)` left the pack pointed at the test's tmp dir, so the fixture now saves `cache_dir()` first and puts it back explicitly. A new test checks that `cache_dir()` is unchanged after the redirect. No change to the analyzer. Closes #232.
+- CI now runs `tests/test_treesitter_parser.py`. It was in no CI job with the language pack installed: `lint-and-test` installs only `[dev,lint]`, so `pytest.importorskip` skips the whole file, and the `multilang-smoke` grammar tests were a fixed list of four other files. That is how the error above went unnoticed. The file is now in that list in `.github/workflows/multilang-smoke.yml` (Python 3.11 and 3.15 on every pull request and push to `main`) and in the weekly full matrix (3.11 to 3.15). The cold-cache C# test downloads the grammar into a tmp cache, so that job now needs the network for one more download.
+- `tests/test_multilang_smoke_workflow.py` fails if `tests/test_treesitter_parser.py` drops out of that grammar-test list in `multilang-smoke.yml` or `weekly-full-matrix.yml`, so it cannot drop out of that list again unnoticed.
+- That test now also collects the grammar step's exact pytest command in a subprocess (`--collect-only`, with the repository's `pytest` configuration) and fails unless `test_isolated_pack_cache_restores_cache_dir` and `test_csharp_parses_with_cold_cache` are both collected, so `-m`, `-k` or `--deselect` in the command or in `addopts` cannot drop them silently; it also fails if `PYTEST_ADDOPTS` is set for that job.
+
+### Documentation — report-first pilot in the Action docs
+
+- `docs/github-action.md` has a new section, "Pilot: report first, then enforce": run the pinned CLI without `--fail-on` first and check coverage yourself (the exit code does not, without a threshold), comparing `Files analyzed` and the `Not analyzed` list with the files you expect by language; then add the pinned Action with an explicit `fail_on` as a non-required check, without `allow_no_files` or `allow_not_analyzed`, and make it required only when the team can explain both pass and fail results. Docs only.
+
+### Documentation — C and C++ in the Action docs and the Japanese and Chinese READMEs
+
+- `docs/github-action.md` now says how to analyze C and C++ with the Action: the `multilang` input row notes that they also need `experimental: [c-cpp]` in `.hefesto.yaml`, and a new section "C and C++ (experimental)" shows the `.hefesto.yaml` list and the workflow. `README.ja.md` and `README.zh-CN.md` now mention C and C++ as experimental (off by default) in the Action paragraph and in the language list, as `README.md` does. Docs only.
+
+### Added — Action smoke test for C and C++ through `.hefesto.yaml`
+
+- The GitHub Action has no input for experimental features. C and C++ are analyzed in the Action when the repository's nearest `.hefesto.yaml` lists `experimental: [c-cpp]` (add `lang-security` for CC001-CC004) and the workflow sets `multilang: 'true'`; the Action's `hefesto analyze` reads that file. New job `smoke-c-cpp` in `.github/workflows/action-smoke.yml` checks it: a `gets()` call under `.github/action-smoke/c-cpp/` fails `fail_on: HIGH` with CC001 in the SARIF, and the same file outside that config is not found. Not a required check (it downloads the C grammar). `docs/c-cpp.md`, `README.md` and `.github/action-smoke/README.md` describe the setup. No change to the Action or the analyzer.
+
 - RS003 (`--experimental lang-security`) follows a string built in the same function into `Command::new` on `sh`/`bash` with `-c`. The build is `format!` with a non-constant hole, or `+=` / `push_str` of such a value, including `&cmd`, `cmd.as_str()` and `.args(["-c", &cmd])`. The last `=` wins; one `if` or `match` branch that builds the string is enough; the nearest `let` wins. A literal, `String::from` of a literal, `concat!` of literals, a parameter, and a value returned from another function or closure are not reported. A `format!` written in the same call chain is unchanged. The rule stays experimental.
 
 ### Added — same-function Go shell strings and experimental GO005
 
 - GO001 (`--experimental lang-security`) follows a shell command built in the same function with `fmt.Sprintf`, `+` or `+=` and then passed to `exec.Command` or `exec.CommandContext` with `sh`, `bash`, `zsh` or `dash` and `-c`. The last straight-line assignment wins. If one branch builds the string and another assigns a literal, the call is reported. The nearest declaration wins when a name is shadowed. A function parameter, a value from another function, and a name used inside a nested function literal are not tracked. A package-level `const` string in the same file is a constant. A non-constant program name (`exec.Command(args[0], ...)`) is not reported.
 - GO005 (`--experimental lang-security`) reports `Query`, `QueryRow`, `Exec`, `Prepare`, `Raw`, `Queryx`, `QueryRowx`, `NamedQuery`, `NamedExec` and `MustExec`, and those names with `Context`, when the query was built in the same function and a string value is inserted into `SELECT`, `INSERT`, `UPDATE` or `DELETE`. It does not report a placeholder (`?`, `$1`, `@name`), a `Sprintf` verb other than `%s` and `%q`, DDL (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`), `setval`, `PRAGMA`, `VACUUM`, a literal or const query, a package-level `const` string in the same file, an `IN (...)` list whose only inserted pieces sit inside that list, `sqlx.In` / `Rebind`, `pq.QuoteIdentifier`, a Kubernetes or container client, a SQL keyword that is not at the start of the string, an identifier-only format such as `DELETE FROM %s`, `Get` / `Select`, or a file under a `migrations` directory. GO002 stays retired. GO005 has not been measured to the bar in `docs/MEASUREMENT_METHOD.md`.
+
+### Upgrade notes
+
+- **`.tsx` files are parsed with the `tsx` grammar.** `.ts` files stay on the `typescript` grammar. JSX in a `.tsx` file is now part of the syntax tree, so tree-based findings (complexity, nesting, calls) on those files can change. An angle-bracket cast (`<T>expr`) belongs in a `.ts` file; the `tsx` grammar does not accept it. The `build/languages.so` fallback uses the same split. It used to load the `tsx` grammar for every TypeScript file. With the `[multilang]` extra, or `multilang: 'true'` in the GitHub Action, a large `.tsx` component can now be reported with CRITICAL complexity, so a workflow on `@v4` with the default `fail_on: CRITICAL` can fail where it passed. On the pinned `sonner` corpus, a run with no flags goes from 10 to 26 findings, including two CRITICAL (`Toast`, complexity 57, and `Toaster`, complexity 32); no finding is removed.
+
+### Added — experimental JavaScript and TypeScript security rules
+
+- `--experimental js-security` adds JSX001, JSX002, and JS001. Off by default, so a run that does not pass the flag is unchanged. JSX001 and JSX002 use issue type `XSS_RISK` (CWE-79). JSX001 reports `dangerouslySetInnerHTML` when the HTML is not a constant, not a direct call of a sanitizer imported from `dompurify`, `isomorphic-dompurify`, or `sanitize-html`, and not an identifier assigned in one step from such a call (`const clean = DOMPurify.sanitize(html)`). Calling `createDOMPurify` from those modules (the default export or the named export) produces a sanitizer object. JSX002 reports a `javascript:` string or template on `href`, `src`, `action`, or `xlinkHref` (and `xlink:href`). It does not report `javascript:void(0)`, `javascript:void(0);`, or `javascript:;`. A template that substitutes the rest of the URL is still reported. JS001 reports `shelljs` `exec` when the command is a template with a substitution or a concatenation that is not all constant (`COMMAND_INJECTION`, CWE-78). Test and example paths are skipped. These rules are not measured and are not part of `lang-security`.
+
+### Changed
+
+- `hefesto-mcp` now declares Homepage, Documentation, Repository, and Issues URLs, plus the applicable PyPI classifiers from `hefesto-ai`. The links will appear on PyPI in the next release.
+
+### Changed — docs: CI matrix examples in ADVANCED_VALIDATION use Python 3.11
+
+- The example `check-ci-parity` output in `docs/ADVANCED_VALIDATION.md` listed a CI matrix starting at 3.10 and suggested `pyenv install 3.10`. The package minimum is Python 3.11 (`requires-python` in `pyproject.toml`). The examples now start at 3.11.
+
+### Changed — Japanese and Chinese READMEs: Action `multilang` and Local MCP
+
+- `README.ja.md` and `README.zh-CN.md` now match `README.md` on TypeScript, JavaScript, Java, Go, Rust and C#: the GitHub Action needs `multilang: 'true'` (opt-in) or the CLI needs `pip install "hefesto-ai[multilang]"`. They also document the local stdio MCP adapter (`pip install "hefesto-ai[mcp]"` or `uvx hefesto-mcp`, with `HEFESTO_MCP_ROOT`).
 
 ## [4.22.0] - 2026-11-11
 
