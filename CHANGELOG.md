@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — type checking: the tree-sitter parser import with the language pack installed
+
+- `mypy hefesto` failed on `hefesto/core/parsers/treesitter_parser.py:17` when `tree-sitter-language-pack` is installed: the fallback `get_ts_parser = None` had no annotation, so the pack's typed `get_parser` could not be imported into it, and the `type: ignore[no-redef]` comment on the import named another error code. The fallback is now annotated `Optional[Callable[[str], Any]]`, and mypy passes with and without the pack. CI did not see the error because `lint-and-test` runs mypy without the pack. Type checking only; the analyzer does not change (#267).
+
 ### Fixed — COBOL004: UTF-16 buffers, tables over a smaller area, and large nested tables
 
 - **No COBOL004 on a table of binary cells seen as text bytes of the same size** (#233). `PIC X(160)` redefined as `PIC 9(4) BINARY OCCURS 80` (the UTF-16 / national buffer idiom, for example in COBOL programs that call ICU) holds the same 160 bytes in both views, and was reported as a HIGH reinterpretation. It is now skipped, in either direction, when every cell is the same `BINARY`/`COMP`/`COMP-4` PIC (big-endian on every compiler) of (S)9(3)-(S)9(4) or (S)9(8)-(S)9(9) digits, the sizes that GnuCOBOL's `binary-size` settings 2-4-8, 1-2-4-8 and 1--8 (IBM, the default dialects and Micro Focus) all give 2 and 4 bytes, the `OCCURS` is fixed, no item is `SYNCHRONIZED`, and the text side is `PIC X` bytes of exactly the table's size. Other digit counts, `OCCURS DEPENDING ON`, mixed cells, packed or float cells, `PIC N`, a gap and a size off by one cell are still COBOL004. A table of `COMP-5` or `BINARY-SHORT`/`BINARY-LONG` cells (native byte order) is COBOL016, like a single field.
