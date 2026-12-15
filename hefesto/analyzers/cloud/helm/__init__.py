@@ -1,10 +1,11 @@
 import os
-from typing import Any, List
+from typing import Any, List, Optional, Set
 
 from hefesto.core.config_parse import load_yaml, yaml_installed
 
 from ..detectors import SecretDetector
 from ..finding_schema import CloudFinding, CloudLocation
+from ..visit import first_visit
 
 
 class HelmAnalyzer:
@@ -41,7 +42,20 @@ class HelmAnalyzer:
         self._check_insecure_defaults(values, file_path, findings)
         return findings
 
-    def _scan_recursive(self, data: Any, file_path: str, findings: List[CloudFinding], prefix=""):
+    def _scan_recursive(
+        self,
+        data: Any,
+        file_path: str,
+        findings: List[CloudFinding],
+        prefix: str = "",
+        seen: Optional[Set[int]] = None,
+    ):
+        # A YAML alias is the same object as its anchor: walk each mapping and
+        # list once, or an alias bomb in values.yaml expands exponentially.
+        if seen is None:
+            seen = set()
+        if not first_visit(data, seen):
+            return
         if isinstance(data, dict):
             for key, value in data.items():
                 current_path = f"{prefix}.{key}" if prefix else key
@@ -49,12 +63,12 @@ class HelmAnalyzer:
                 if isinstance(value, str):
                     self._check_value(key, value, current_path, file_path, findings)
                 else:
-                    self._scan_recursive(value, file_path, findings, current_path)
+                    self._scan_recursive(value, file_path, findings, current_path, seen)
 
         elif isinstance(data, list):
             for i, item in enumerate(data):
                 current_path = f"{prefix}[{i}]"
-                self._scan_recursive(item, file_path, findings, current_path)
+                self._scan_recursive(item, file_path, findings, current_path, seen)
 
     def _check_value(
         self, key: str, value: str, path_str: str, file_path: str, findings: List[CloudFinding]
@@ -97,10 +111,21 @@ class HelmAnalyzer:
                 )
 
     def _check_insecure_defaults(
-        self, data: Any, file_path: str, findings: List[CloudFinding], current_path: str = ""
+        self,
+        data: Any,
+        file_path: str,
+        findings: List[CloudFinding],
+        current_path: str = "",
+        seen: Optional[Set[int]] = None,
     ):
         from ..detectors_insecure_defaults import InsecureDefaultsDetector
 
+        # Same rule as _scan_recursive: each mapping and list once, so an alias
+        # is not walked again under every path that refers to it.
+        if seen is None:
+            seen = set()
+        if not first_visit(data, seen):
+            return
         if isinstance(data, dict):
             # 1. Host Namespaces
             if data.get("hostPID") is True:
@@ -208,11 +233,15 @@ class HelmAnalyzer:
 
             # Recurse
             for key, value in data.items():
-                self._check_insecure_defaults(value, file_path, findings, f"{current_path}.{key}")
+                self._check_insecure_defaults(
+                    value, file_path, findings, f"{current_path}.{key}", seen
+                )
 
         elif isinstance(data, list):
             for i, item in enumerate(data):
-                self._check_insecure_defaults(item, file_path, findings, f"{current_path}[{i}]")
+                self._check_insecure_defaults(
+                    item, file_path, findings, f"{current_path}[{i}]", seen
+                )
 
 
 ANALYZERS = [HelmAnalyzer()]
