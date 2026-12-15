@@ -199,4 +199,4 @@ jobs:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
           pip install -e ".[multilang,dev]"
-          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py tests/test_c_cpp_language.py tests/test_c_cpp_security_rules.py tests/test_experimental.py tests/test_js_security.py tests/test_lang_security_rules.py tests/test_tsx_grammar.py
+          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py tests/test_c_cpp_language.py tests/test_c_cpp_security_rules.py tests/test_experimental.py tests/test_js_security.py tests/test_lang_security_rules.py tests/test_tsx_grammar.py tests/test_go005_gitea_regression.py
