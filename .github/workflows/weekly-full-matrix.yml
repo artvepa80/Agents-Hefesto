@@ -117,7 +117,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[multilang]"
 
-      - name: Prefetch the 6 grammars (no download during the smoke)
+      - name: Prefetch the grammars (no download during the smoke or the tests)
         env:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
@@ -125,7 +125,8 @@ jobs:
           import os, time, traceback
           from tree_sitter_language_pack import download, downloaded_languages
 
-          langs = ["javascript", "typescript", "java", "go", "rust", "csharp"]
+          # The 6 smoke languages, plus the grammars the unit tests below need.
+          langs = ["javascript", "typescript", "java", "go", "rust", "csharp", "c", "cpp", "tsx"]
           cache = os.environ["TREE_SITTER_LANGUAGE_PACK_CACHE_DIR"]
           os.makedirs(cache, exist_ok=True)
           last = None
@@ -198,4 +199,4 @@ jobs:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
           pip install -e ".[multilang,dev]"
-          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py
+          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py tests/test_c_cpp_language.py tests/test_c_cpp_security_rules.py tests/test_experimental.py tests/test_js_security.py tests/test_lang_security_rules.py tests/test_tsx_grammar.py

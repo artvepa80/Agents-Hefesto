@@ -12,10 +12,16 @@ cold-cache tests. So these tests also collect the step's exact pytest command
 in a subprocess and check that both guarded tests are among the collected
 items, and they check that ``PYTEST_ADDOPTS`` is not set for that step, since
 the subprocess does not see the workflow's environment.
+
+The same gap exists for every test file that skips without the language pack
+(``pytest.importorskip`` or a ``skipif`` on ``find_spec``): ``lint-and-test``
+skips it, so it runs only if the grammar step lists it. A check below fails when
+such a file is missing from that step's list.
 """
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -31,6 +37,13 @@ GUARDED_FILE = "tests/test_treesitter_parser.py"
 GUARDED_TESTS = (
     f"{GUARDED_FILE}::test_isolated_pack_cache_restores_cache_dir",
     f"{GUARDED_FILE}::test_csharp_parses_with_cold_cache",
+)
+
+# A test file that skips some or all of its tests when the language pack is
+# missing: ``pytest.importorskip`` of the pack, or a ``skipif`` on its ``find_spec``.
+_PACK_SKIP = re.compile(
+    r"importorskip\(\s*[\"']tree_sitter_language_pack[\"']"
+    r"|find_spec\(\s*[\"']tree_sitter_language_pack[\"']\s*\)\s*is\s+None"
 )
 
 PER_WORKFLOW = pytest.mark.parametrize(
@@ -142,3 +155,31 @@ def test_grammar_step_has_no_pytest_addopts(workflow: str, job: str) -> None:
             f"{workflow} ({job}): step {other.get('name')!r} sets PYTEST_ADDOPTS in its "
             "run script: remove it, or update this guard."
         )
+
+
+def _pack_dependent_test_files() -> list[str]:
+    """Test files under ``tests/`` that skip tests when the language pack is missing."""
+    here = Path(__file__).resolve()
+    return sorted(
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (REPO_ROOT / "tests").rglob("test_*.py")
+        if path.resolve() != here and _PACK_SKIP.search(path.read_text(encoding="utf-8"))
+    )
+
+
+def test_pack_dependent_scan_finds_known_files() -> None:
+    # A scan that finds nothing must not let the check below pass silently.
+    found = _pack_dependent_test_files()
+    assert GUARDED_FILE in found
+    assert "tests/test_default_exclude_vendored_js.py" in found
+
+
+@PER_WORKFLOW
+def test_grammar_step_runs_every_pack_dependent_test_file(workflow: str, job: str) -> None:
+    args = set(_grammar_step_pytest_args(workflow, job))
+    missing = [path for path in _pack_dependent_test_files() if path not in args]
+    assert not missing, (
+        f"{workflow} ({job}): these test files skip without the language pack, and "
+        "lint-and-test does not install it, so they run in CI only if the grammar step "
+        f"lists them: {', '.join(missing)}"
+    )
