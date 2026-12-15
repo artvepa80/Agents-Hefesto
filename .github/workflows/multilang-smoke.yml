@@ -11,10 +11,14 @@
 #   - The bridge to PRO (`hefesto.pro_optional`)
 #
 # One exception: the last step runs the unit tests that need real grammars
-# (they `importorskip("tree_sitter_language_pack")`, so lint-and-test, which
-# installs only [dev,lint], skips them). Today: EVAL_USAGE from the syntax tree,
-# and tests/test_treesitter_parser.py (TreeSitterParser), including the
-# cold-cache C# test, which downloads the grammar into a tmp cache.
+# (they `importorskip("tree_sitter_language_pack")` or skip when it is missing,
+# so lint-and-test, which installs only [dev,lint], skips them). Today:
+# EVAL_USAGE from the syntax tree, tests/test_treesitter_parser.py
+# (TreeSitterParser), including the cold-cache C# test, which downloads the
+# grammar into a tmp cache, and the language security rules (C#, Go, Rust,
+# C/C++, JavaScript/TypeScript) and TSX tests. The prefetch step also downloads
+# the C, C++ and TSX grammars those tests need. tests/test_multilang_smoke_workflow.py
+# fails when a test file that skips without the pack is missing from that list.
 #
 # Naming map (three names exist for C# in this codebase; do not "correct" them):
 #   - `Language.CSHARP.value`                                    = "csharp"
@@ -60,7 +64,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[multilang]"
 
-      - name: Prefetch the 6 grammars (no download during the smoke)
+      - name: Prefetch the grammars (no download during the smoke or the tests)
         env:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
@@ -68,7 +72,8 @@ jobs:
           import os, time, traceback
           from tree_sitter_language_pack import download, downloaded_languages
 
-          langs = ["javascript", "typescript", "java", "go", "rust", "csharp"]
+          # The 6 smoke languages, plus the grammars the unit tests below need.
+          langs = ["javascript", "typescript", "java", "go", "rust", "csharp", "c", "cpp", "tsx"]
           cache = os.environ["TREE_SITTER_LANGUAGE_PACK_CACHE_DIR"]
           os.makedirs(cache, exist_ok=True)
           last = None
@@ -141,7 +146,7 @@ jobs:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
           pip install -e ".[multilang,dev]"
-          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py
+          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py tests/test_c_cpp_language.py tests/test_c_cpp_security_rules.py tests/test_experimental.py tests/test_js_security.py tests/test_lang_security_rules.py tests/test_tsx_grammar.py tests/test_go005_gitea_regression.py
 
   multilang-smoke-required:
     # Single required check for branch protection: depends on the whole
