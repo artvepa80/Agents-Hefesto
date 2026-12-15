@@ -23,10 +23,11 @@ structural extractor produces, then runs the rules on it. All rules are FREE.
 Copyright 2025 Narapa LLC, Miami, Florida
 """
 
+import functools
 import itertools
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hefesto.core.analysis_models import (
     AnalysisIssue,
@@ -676,6 +677,7 @@ class _DataItem:
     level: int
     name: str
     clause: str  # text after the name, literals masked
+    occurs: bool = False  # the clause has an OCCURS
 
 
 def _data_items(unit: _ProgramUnit) -> List[_DataItem]:
@@ -687,7 +689,8 @@ def _data_items(unit: _ProgramUnit) -> List[_DataItem]:
         name, clause = match.group(2).upper(), match.group(3)
         if name in ("PIC", "PICTURE", "VALUE", "USAGE", "COMP", "COMP-3", "OCCURS"):
             name, clause = "FILLER", f"{name} {clause}"  # anonymous FILLER item
-        items.append(_DataItem(sentence.line, int(match.group(1)), name, clause))
+        occurs = _OCCURS_WORD.search(clause) is not None
+        items.append(_DataItem(sentence.line, int(match.group(1)), name, clause, occurs))
     return items
 
 
@@ -876,7 +879,6 @@ def _is_pointer_view(
 
 _OCCURS_FIXED = re.compile(r"(?<![\w-])OCCURS\s+(\d+)(?:\s+TIMES)?(?:\s+(TO)\b)?", re.I)
 _OCCURS_WORD = re.compile(r"(?<![\w-])OCCURS(?![\w-])", re.I)
-_PIC_EXPAND = re.compile(r"(.)\((\d+)\)")
 
 
 class _VariableTable(Exception):
@@ -892,45 +894,190 @@ def _occurs_count(clause: str) -> int:
     return int(match.group(1))
 
 
-def _storage_layout(items: List[_DataItem], idx: int) -> Optional[Tuple[Tuple[str, str], ...]]:
-    """Elementary (class, PIC) sequence of the storage, OCCURS expanded.
+_PIC_SYMBOL = re.compile(r"(.)(?:\((\d+)\))?")
+_SPELL_LIMIT = 64  # longer PICs keep the compact form, e.g. X(1000)
+_RUN_BUDGET = 200_000  # runs compared before giving up on proving two layouts equal
+_SYNC = re.compile(r"(?<![\w-])SYNC(?:HRONIZED)?(?![\w-])", re.I)
+# Cells whose size is the same under GnuCOBOL binary-size 2-4-8 (IBM, MVS),
+# 1-2-4-8 (default, COBOL 85/2002/2014, X/Open, ACU) and 1--8 (Micro Focus):
+# PIC digits -> bytes. Other digit counts are 1, 3, 5, 6 or 7 bytes on some of them.
+_STABLE_BINARY_BYTES = {3: 2, 4: 2, 8: 4, 9: 4}
+_PURE_BINARY_PIC = re.compile(r"^S?(9+)$")
 
-    PICs are spelled out (``S9(02)`` and ``S99`` compare equal) and adjacent
-    PIC X fields are merged into one byte string (``X(34)`` + ``X(6)`` is
-    ``X(40)``). None for variable-length tables.
+
+def _pic_runs(pic: str) -> List[Tuple[str, int]]:
+    """``S9(02)V99`` as [("S", 1), ("9", 2), ("V", 1), ("9", 2)], adjacent symbols merged."""
+    runs: List[Tuple[str, int]] = []
+    for match in _PIC_SYMBOL.finditer(pic.upper()):
+        symbol, count = match.group(1), int(match.group(2) or 1)
+        if runs and runs[-1][0] == symbol:
+            runs[-1] = (symbol, runs[-1][1] + count)
+        else:
+            runs.append((symbol, count))
+    return runs
+
+
+def _spell(runs: List[Tuple[str, int]]) -> str:
+    """One spelling per PIC (``S9(02)`` and ``S99`` match), without expanding huge counts."""
+    if sum(count for _, count in runs) <= _SPELL_LIMIT:
+        return "".join(symbol * count for symbol, count in runs)
+    return "".join(f"{symbol}({count})" for symbol, count in runs)
+
+
+# A storage layout is a tuple of runs, compared without expanding OCCURS:
+# ("L", class, unit, count) is ``count`` consecutive cells (unit "X" counts PIC X
+# bytes; otherwise it is the spelled PIC), ("R", count, body) is ``body`` repeated.
+
+
+@functools.lru_cache(maxsize=4096)
+def _leaf(cls: str, pic: str) -> Tuple[Any, ...]:
+    runs = _pic_runs(pic)
+    if cls == "alphanumeric" and len(runs) == 1 and runs[0][0] == "X":
+        return ("L", cls, "X", runs[0][1])
+    return ("L", cls, _spell(runs), 1)
+
+
+def _canonical(nodes: Iterable[Tuple[Any, ...]]) -> Tuple[Tuple[Any, ...], ...]:
+    """Merge adjacent runs of the same cell and adjacent repeats of the same body."""
+    out: List[Tuple[Any, ...]] = []
+    for node in nodes:
+        last = out[-1] if out else None
+        if last and node[0] == "L" == last[0] and node[1:3] == last[1:3]:
+            out[-1] = ("L", node[1], node[2], last[3] + node[3])
+        elif last and node[0] == "R" == last[0] and node[2] == last[2]:
+            out[-1] = ("R", last[1] + node[1], node[2])
+        else:
+            out.append(node)
+    return tuple(out)
+
+
+def _repeat(count: int, body: Tuple[Tuple[Any, ...], ...]) -> List[Tuple[Any, ...]]:
+    """``body`` OCCURS ``count`` times; a single cell or repeat just multiplies its count."""
+    if count == 1 or not body:
+        return list(body) if count else []
+    if len(body) == 1:
+        only = body[0]
+        if only[0] == "L":
+            return [("L", only[1], only[2], only[3] * count)]
+        return [("R", only[1] * count, only[2])]
+    return [("R", count, body)]
+
+
+def _storage_runs(items: List[_DataItem], idx: int) -> Optional[Tuple[Tuple[Any, ...], ...]]:
+    """Storage of ``items[idx]`` as runs, OCCURS kept as counts (None for variable tables).
+
+    PICs are spelled the same way (``S9(02)`` and ``S99`` compare equal) and
+    adjacent PIC X fields are one byte string (``X(34)`` + ``X(6)`` is 40 bytes).
+    Nested tables of one cell collapse into one run, so ``OCCURS 3000`` inside
+    ``OCCURS 3000`` costs as much as a single field.
     """
     members = _members(items, idx)
 
-    def node(pos: int, inherited: Optional[str]) -> Tuple[List[Tuple[str, str]], int]:
+    def node(pos: int, inherited: Optional[str]) -> Tuple[List[Tuple[Any, ...]], int]:
         item = members[pos]
         usage = _usage_class(item.clause) or inherited
         count = _occurs_count(item.clause)
-        out: List[Tuple[str, str]] = []
+        children: List[Tuple[Any, ...]] = []
         nxt = pos + 1
         while nxt < len(members) and members[nxt].level > item.level:
             child, nxt = node(nxt, usage)
-            out.extend(child)
+            children.extend(child)
         if nxt == pos + 1:
             pic_text = _pic_text(item.clause)
-            spelled = _PIC_EXPAND.sub(lambda m: m.group(1) * int(m.group(2)), pic_text)
-            out = [(_elementary_class(pic_text or None, usage), spelled)]
-        return out * count, nxt
+            children = [_leaf(_elementary_class(pic_text or None, usage), pic_text)]
+        return _repeat(count, _canonical(children)), nxt
 
     try:
-        flat, _ = node(0, None)
+        runs, _ = node(0, None)
     except _VariableTable:
         return None
-    merged: List[Tuple[str, str]] = []
-    for cls, pic in flat:
-        if (
-            merged
-            and cls == "alphanumeric" == merged[-1][0]
-            and set(pic) == {"X"} == set(merged[-1][1])
-        ):
-            merged[-1] = (cls, merged[-1][1] + pic)
+    return _canonical(runs)
+
+
+def _expand(nodes: Tuple[Tuple[Any, ...], ...]) -> Iterator[Tuple[str, str, int]]:
+    for node in nodes:
+        if node[0] == "L":
+            yield node[1], node[2], node[3]
         else:
-            merged.append((cls, pic))
-    return tuple(merged)
+            for _ in range(node[1]):
+                yield from _expand(node[2])
+
+
+def _merged(runs: Iterator[Tuple[str, str, int]]) -> Iterator[Tuple[str, str, int]]:
+    current: Optional[Tuple[str, str, int]] = None
+    for cls, unit, count in runs:
+        if current is not None and current[:2] == (cls, unit):
+            current = (cls, unit, current[2] + count)
+            continue
+        if current is not None:
+            yield current
+        current = (cls, unit, count)
+    if current is not None:
+        yield current
+
+
+def _same_storage(one: Optional[Tuple[Any, ...]], other: Optional[Tuple[Any, ...]]) -> bool:
+    """Both layouts hold the same cells in the same order.
+
+    Equal runs answer at once; otherwise the runs are expanded side by side and
+    the first difference stops the comparison. Layouts too large to compare
+    within ``_RUN_BUDGET`` runs count as different (the REDEFINES is reported).
+    """
+    if one is None or other is None:
+        return False
+    if one == other:
+        return True
+    pairs = itertools.zip_longest(_merged(_expand(one)), _merged(_expand(other)))
+    for step, (left, right) in enumerate(pairs):
+        if left != right or step >= _RUN_BUDGET:
+            return False
+    return True
+
+
+def _has_occurs(members: List[_DataItem]) -> bool:
+    return any(m.occurs for m in members)
+
+
+_Runs = Optional[Tuple[Tuple[Any, ...], ...]]
+
+
+def _binary_table_view(cell_runs: _Runs, text_runs: _Runs) -> Optional[Tuple[str, int]]:
+    """(cell PIC, cell bytes) when ``cell_runs`` holds only identical binary cells and
+    ``text_runs`` only PIC X bytes, of exactly the same size (IBM 2-4-8 cell sizes)."""
+    if not cell_runs or not text_runs or len(cell_runs) != 1 or len(text_runs) != 1:
+        return None
+    cell, area = cell_runs[0], text_runs[0]
+    if cell[0] != "L" or cell[1] != "binary" or area[0] != "L" or area[2] != "X":
+        return None
+    size = _binary_size(cell[2])
+    if not size or size * cell[3] != area[3]:
+        return None
+    return cell[2], size
+
+
+def _is_binary_table_view(
+    items: List[_DataItem], orig_idx: int, idx: int, runs: Dict[int, _Runs]
+) -> bool:
+    """A table of identical big-endian binary cells seen as PIC X bytes (#233).
+
+    The UTF-16 / national buffer idiom: ``PIC X(160)`` and ``PIC 9(4) BINARY
+    OCCURS 80`` hold the same 160 bytes. Exempt only for BINARY/COMP/COMP-4 cells
+    (big-endian on every compiler) of a size every compiler agrees on, with a
+    fixed OCCURS and no SYNCHRONIZED; native byte order is COBOL016.
+    """
+    for cells, text in ((orig_idx, idx), (idx, orig_idx)):
+        view = _binary_table_view(runs[cells], runs[text])
+        if view is None:
+            continue
+        pic, size = view
+        digits = _PURE_BINARY_PIC.match(pic)
+        if digits is None or _STABLE_BINARY_BYTES.get(len(digits.group(1))) != size:
+            return False
+        members = _members(items, orig_idx) + _members(items, idx)
+        if any(_SYNC.search(m.clause) for m in members):
+            return False
+        return _native_usage(_members(items, cells), pic) is None
+    return False
 
 
 def _is_intended_overlay(items: List[_DataItem], orig_idx: int, idx: int) -> bool:
@@ -938,7 +1085,9 @@ def _is_intended_overlay(items: List[_DataItem], orig_idx: int, idx: int) -> boo
     original, redefined = _layout(items, orig_idx), _layout(items, idx)
     orig_members, redef_members = _members(items, orig_idx), _members(items, idx)
     clauses = [m.clause for m in orig_members + redef_members]
-    if _is_byte_view(original, redefined) or _is_byte_view(redefined, original):
+    # _layout does not count OCCURS: a table is compared by its storage below.
+    no_tables = not _has_occurs(orig_members + redef_members)
+    if no_tables and (_is_byte_view(original, redefined) or _is_byte_view(redefined, original)):
         return True
     if _is_zoned_split(original, redefined, clauses) or _is_zoned_split(
         redefined, original, clauses
@@ -948,8 +1097,20 @@ def _is_intended_overlay(items: List[_DataItem], orig_idx: int, idx: int) -> boo
         redef_members, redefined, original
     ):
         return True
-    storage = _storage_layout(items, orig_idx)
-    return storage is not None and storage == _storage_layout(items, idx)
+    runs = {orig_idx: _storage_runs(items, orig_idx), idx: _storage_runs(items, idx)}
+    if _binary_and_text(original, redefined) and _is_binary_table_view(items, orig_idx, idx, runs):
+        return True
+    return _same_storage(runs[orig_idx], runs[idx])
+
+
+def _binary_and_text(
+    original: Tuple[Tuple[str, str], ...], redefined: Tuple[Tuple[str, str], ...]
+) -> bool:
+    """One side is all binary and the other all alphanumeric (a cheap first filter)."""
+    for cells, text in ((original, redefined), (redefined, original)):
+        if all(c == "binary" for c, _ in cells) and all(c == "alphanumeric" for c, _ in text):
+            return bool(cells) and bool(text)
+    return False
 
 
 def _is_bms_output_map(name: str, target: str) -> bool:
@@ -1087,9 +1248,22 @@ def _native_usage(members: List[_DataItem], pic: str) -> Optional[str]:
     return None
 
 
+def _native_table_view(items: List[_DataItem], orig_idx: int, idx: int) -> Optional[str]:
+    """Usage of a table of native binary cells (more than one byte each) seen as PIC X
+    bytes of exactly the table's size, else None."""
+    runs = {orig_idx: _storage_runs(items, orig_idx), idx: _storage_runs(items, idx)}
+    for cells, text in ((orig_idx, idx), (idx, orig_idx)):
+        view = _binary_table_view(runs[cells], runs[text])
+        if view is not None and view[1] > 1:
+            return _native_usage(_members(items, cells), view[0])
+    return None
+
+
 def _native_byte_view(items: List[_DataItem], orig_idx: int, idx: int) -> Optional[str]:
     """Usage (COMP-5, BINARY-LONG ...) of a native binary seen as same-size PIC X bytes."""
     members = _members(items, orig_idx) + _members(items, idx)
+    if _has_occurs(members):
+        return _native_table_view(items, orig_idx, idx)
     original, redefined = _layout(items, orig_idx), _layout(items, idx)
     for one, other in ((original, redefined), (redefined, original)):
         if _is_byte_view(one, other) and (_binary_size(one[0][1]) or 0) > 1:
