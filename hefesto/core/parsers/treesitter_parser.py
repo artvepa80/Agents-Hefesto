@@ -2,7 +2,7 @@
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from hefesto.core.ast.generic_ast import GenericAST, GenericNode, NodeType
 from hefesto.core.parsers.base_parser import CodeParser
@@ -11,7 +11,10 @@ logger = logging.getLogger(__name__)
 
 # Try pre-built grammar packs (preferred → legacy → manual build)
 USE_PREBUILT = False
-get_ts_parser = None
+# Annotated so that the typed get_parser of tree-sitter-language-pack can be
+# imported into it: without the annotation mypy infers the type from None and
+# rejects the import when the pack is installed.
+get_ts_parser: Optional[Callable[[str], Any]] = None
 
 try:
     from tree_sitter_language_pack import get_parser as get_ts_parser  # type: ignore[no-redef]
