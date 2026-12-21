@@ -1088,7 +1088,7 @@ def _install_hook(repo_root, hook_name, force, use_repo_templates, hooks_dir) ->
             if dest_hook.read_bytes() == content:
                 click.echo(f"{hook_name}: already up to date.")
                 return "current"
-        except Exception:
+        except OSError:
             pass
         click.echo(f"{hook_name}: already exists at {dest_hook}. Use --force to overwrite.")
         return "skipped"

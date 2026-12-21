@@ -30,3 +30,11 @@ def test_classify_sg_unexpected_severity_high():
         proto="tcp", from_port=22, to_port=22, cidr4="10.0.0.0/8", cidr6=None
     )
     assert severity == "HIGH"
+
+
+def test_is_sensitive_port_treats_values_that_are_not_ports_as_not_sensitive():
+    # YAML can hand the detector any scalar: these must not raise.
+    for value in (None, "abc", "", [], {}, float("inf"), float("nan"), "22x"):
+        assert InsecureDefaultsDetector.is_sensitive_port(value) is False
+    assert InsecureDefaultsDetector.is_sensitive_port("22") is True
+    assert InsecureDefaultsDetector.is_sensitive_port(22.0) is True

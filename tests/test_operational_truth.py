@@ -605,3 +605,11 @@ ghost = "demo.cli:ghost"
     assert AnalysisIssueType.DOCS_ENTRYPOINT_DRIFT in kinds
     assert AnalysisIssueType.PACKAGING_VERSION_DRIFT in kinds
     assert AnalysisIssueType.INSTALL_ARTIFACT_DRIFT in kinds
+
+
+def test_install_artifact_undecodable_files_are_skipped(tmp_path: Path) -> None:
+    # A Dockerfile or action.yml that is not UTF-8 is skipped, not a crash.
+    (tmp_path / "action.yml").write_bytes(ACTION_YML.encode("utf-8") + b"\n# \xff\xfe\n")
+    _write(tmp_path / "scripts" / "action_entrypoint.sh", ENTRYPOINT_SH)
+    (tmp_path / "Dockerfile.action").write_bytes(b"FROM python:3.11-slim\nCOPY \xff ./\n")
+    assert InstallArtifactParityAnalyzer().analyze_project(tmp_path) == []

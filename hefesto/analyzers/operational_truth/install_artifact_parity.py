@@ -61,7 +61,7 @@ class InstallArtifactParityAnalyzer:
                 path.read_text(encoding="utf-8", errors="ignore")
                 for path in sorted(entrypoint.parent.glob("action_*.sh"))
             )
-        except Exception:
+        except OSError:
             return []
 
         issues: List[AnalysisIssue] = []
@@ -98,7 +98,7 @@ class InstallArtifactParityAnalyzer:
             return []
         try:
             lines = dockerfile.read_text(encoding="utf-8").splitlines()
-        except Exception:
+        except (OSError, UnicodeDecodeError):
             return []
 
         issues: List[AnalysisIssue] = []
@@ -144,7 +144,7 @@ class InstallArtifactParityAnalyzer:
                 stripped = line.strip()
                 if stripped.startswith(f"{key}:"):
                     return idx
-        except Exception:
+        except (OSError, UnicodeDecodeError):
             pass
         return 1
 
