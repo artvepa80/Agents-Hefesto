@@ -1,6 +1,8 @@
 import re
 from typing import List, Tuple
 
+from hefesto.core.config_parse import LocalTagScalar
+
 
 class SecretDetector:
     """Shared logic for detecting secrets in cloud templates."""
@@ -58,6 +60,11 @@ class SecretDetector:
     def is_hardcoded_value(value: str) -> bool:
         """Heuristic to check if a value looks like a hardcoded string (not a ref/param)."""
         if not isinstance(value, str):
+            return False
+
+        # A value under a local tag (!vault, !secret, !env) is resolved by the
+        # application that reads the file, not written in it.
+        if isinstance(value, LocalTagScalar):
             return False
 
         # Common template vars

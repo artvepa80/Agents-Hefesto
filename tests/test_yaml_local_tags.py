@@ -379,3 +379,51 @@ class TestAliasExpansionStaysCheap:
         # A self-referencing tagged node cannot be built deep; it is reported
         # as a loader error like any other unconstructable document.
         assert stream.error is not None or stream.raw is not None
+
+
+class TestLocalTagValuesAreNotLiterals:
+    """A scalar under a local tag is resolved by the reading application.
+
+    ``password: !vault ...``, ``!secret name`` or ``!env VAR`` hold an encrypted
+    value or a reference, not a hardcoded secret. Before local tags parsed,
+    such a file had no secret findings at all; reading them as plain strings
+    must not turn them into HELM_S001 / CFN_S001.
+    """
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "!vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    61626364656667686970\n",
+            "!secret db_password\n",
+            "!env DB_PASSWORD\n",
+        ],
+    )
+    def test_helm_tagged_value_is_not_a_hardcoded_secret(self, loader, value):
+        from hefesto.analyzers.cloud.helm import HelmAnalyzer
+
+        findings = HelmAnalyzer().analyze("db:\n  password: " + value, "chart/values.yaml")
+        assert [f for f in findings if f.rule_id == "HELM_S001"] == []
+
+    def test_helm_untagged_literal_is_still_reported(self, loader):
+        from hefesto.analyzers.cloud.helm import HelmAnalyzer
+
+        text = "db:\n  password: hunter2literal\n  note: !secret x\n"
+        findings = HelmAnalyzer().analyze(text, "chart/values.yaml")
+        assert [f.rule_id for f in findings] == ["HELM_S001"]
+
+    def test_critical_pattern_under_a_local_tag_is_still_reported(self, loader):
+        from hefesto.analyzers.cloud.helm import HelmAnalyzer
+
+        text = "aws:\n  access_key: !env AKIAIOSFODNN7EXAMPLE\n"
+        findings = HelmAnalyzer().analyze(text, "chart/values.yaml")
+        assert [(f.rule_id, f.severity) for f in findings] == [("HELM_S001", "CRITICAL")]
+
+    def test_cloudformation_unknown_tag_is_not_a_hardcoded_secret(self, loader):
+        from hefesto.analyzers.cloud.cloudformation import CloudFormationAnalyzer
+
+        text = (
+            "Resources:\n  Db:\n    Type: AWS::RDS::DBInstance\n    Properties:\n"
+            "      MasterUserPassword: !MacroValue db-password\n"
+        )
+        findings = CloudFormationAnalyzer().analyze(text, "template.yaml")
+        assert [f for f in findings if f.rule_id == "CFN_S001"] == []

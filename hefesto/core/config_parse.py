@@ -112,6 +112,18 @@ _CFN_SHORT_FORMS = {
 }
 
 
+class LocalTagScalar(str):
+    """A scalar under a local tag that is not a CloudFormation short form.
+
+    ``!vault``, ``!secret``, ``!env``: the application that reads the file
+    resolves the value (decrypts it, looks it up), so it is not a literal.
+    It compares and prints as the plain string; secret checks use the type
+    to tell it from a value written in the file.
+    """
+
+    __slots__ = ()
+
+
 def _construct_local_tag(loader: Any, suffix: str, node: Any) -> Any:
     """Value of a node with a local tag (``!Ref``, ``!reference``, ``!vault``).
 
@@ -129,7 +141,7 @@ def _construct_local_tag(loader: Any, suffix: str, node: Any) -> Any:
         value = loader.construct_mapping(node, deep=True)
     key = _CFN_SHORT_FORMS.get(suffix)
     if key is None:
-        return value
+        return LocalTagScalar(value) if isinstance(value, str) else value
     if suffix == "GetAtt" and isinstance(value, str):
         value = value.split(".", 1)
     return {key: value}
