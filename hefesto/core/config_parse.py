@@ -35,6 +35,14 @@ accepts. Aligning those findings with the yaml-test-suite is planned
 for 4.21.0. Any exception from a loader becomes that pure-Python error,
 which is what 4.20.1 reported while still returning the file's other
 findings.
+
+A local tag (one leading ``!``: ``!Ref``, ``!reference``, ``!vault``) is
+resolved by the application that reads the file, so it is not an error
+here. When the text contains ``!``, the chosen loader is replaced by a
+subclass that builds such a node as its plain value, and a CloudFormation
+short form as the long form a JSON template uses (``!Ref X`` is
+``{"Ref": "X"}``). Standard tags (``!!python/object``) and global tags still
+raise. The stock ``SafeLoader`` and ``CSafeLoader`` are not modified.
 """
 
 from __future__ import annotations
@@ -76,6 +84,103 @@ _EMPTY_FLOW_KEY = re.compile(r"(?:^|[\s\[{,])\?\s*[,\]}]")
 def yaml_installed() -> bool:
     """True when PyYAML imported."""
     return yaml is not None
+
+
+# CloudFormation short-form intrinsics and the long form JSON templates use.
+# https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/intrinsic-function-reference.html
+_CFN_SHORT_FORMS = {
+    "Ref": "Ref",
+    "Condition": "Condition",
+    "And": "Fn::And",
+    "Base64": "Fn::Base64",
+    "Cidr": "Fn::Cidr",
+    "Equals": "Fn::Equals",
+    "FindInMap": "Fn::FindInMap",
+    "GetAtt": "Fn::GetAtt",
+    "GetAZs": "Fn::GetAZs",
+    "If": "Fn::If",
+    "ImportValue": "Fn::ImportValue",
+    "Join": "Fn::Join",
+    "Length": "Fn::Length",
+    "Not": "Fn::Not",
+    "Or": "Fn::Or",
+    "Select": "Fn::Select",
+    "Split": "Fn::Split",
+    "Sub": "Fn::Sub",
+    "ToJsonString": "Fn::ToJsonString",
+    "Transform": "Fn::Transform",
+}
+
+
+class LocalTagScalar(str):
+    """A scalar under a local tag that is not a CloudFormation short form.
+
+    ``!vault``, ``!secret``, ``!env``: the application that reads the file
+    resolves the value (decrypts it, looks it up), so it is not a literal.
+    It compares and prints as the plain string; secret checks use the type
+    to tell it from a value written in the file.
+    """
+
+    __slots__ = ()
+
+
+def _construct_local_tag(loader: Any, suffix: str, node: Any) -> Any:
+    """Value of a node with a local tag (``!Ref``, ``!reference``, ``!vault``).
+
+    A local tag is resolved by the application that reads the file, so the
+    node keeps its plain value. A CloudFormation short form becomes the long
+    form a JSON template uses (``!Ref X`` is ``{"Ref": "X"}``), which is what
+    the CloudFormation checks read. ``!GetAtt A.B`` splits at the first dot,
+    as CloudFormation does.
+    """
+    if isinstance(node, yaml.ScalarNode):
+        value: Any = loader.construct_scalar(node)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node, deep=True)
+    else:
+        value = loader.construct_mapping(node, deep=True)
+    key = _CFN_SHORT_FORMS.get(suffix)
+    if key is None:
+        return LocalTagScalar(value) if isinstance(value, str) else value
+    if suffix == "GetAtt" and isinstance(value, str):
+        value = value.split(".", 1)
+    return {key: value}
+
+
+def _local_tag_loaders() -> dict:
+    """Subclasses of the safe loaders that accept local tags.
+
+    Only tags that start with a single ``!`` are accepted. Standard tags
+    (``!!python/object``) and global tags still raise, and the stock
+    ``SafeLoader`` / ``CSafeLoader`` are not changed, so ``yaml.safe_load``
+    elsewhere in the process keeps rejecting local tags.
+    """
+    if yaml is None:
+        return {}
+    loaders = {}
+    bases = [yaml.SafeLoader]
+    c_loader = getattr(yaml, "CSafeLoader", None)
+    if c_loader is not None:
+        bases.append(c_loader)
+    for base in bases:
+        tagged: Any = type("LocalTags" + base.__name__, (base,), {})
+        tagged.add_multi_constructor("!", _construct_local_tag)
+        loaders[base] = tagged
+    return loaders
+
+
+_LOCAL_TAG_LOADERS = _local_tag_loaders()
+
+
+def _with_local_tags(loader: type, content: str) -> type:
+    """``loader``, or its local-tag subclass when ``content`` can hold a tag.
+
+    A local tag always contains ``!``, so a document without one parses
+    with the stock loader exactly as before.
+    """
+    if "!" not in content:
+        return loader
+    return cast(type, _LOCAL_TAG_LOADERS.get(loader, loader))
 
 
 def loader_class() -> type:
@@ -280,7 +385,7 @@ def load_yaml(content: str) -> YamlStream:
 def _load_yaml(content: str) -> YamlStream:
     loader = _loader_for(content)
     try:
-        raw = list(yaml.load_all(content, Loader=loader))
+        raw = list(yaml.load_all(content, Loader=_with_local_tags(loader, content)))
     except Exception as exc:
         # 4.20.1 caught every loader exception, recorded a syntax finding,
         # and still ran the other checks. ValueError from a timestamp is
@@ -298,7 +403,7 @@ def _yaml_failure(content: str, loader: type, exc: BaseException) -> YamlStream:
     if yaml is None or loader is yaml.SafeLoader:
         return YamlStream(raw=None, error=exc)
     try:
-        raw = list(yaml.load_all(content, Loader=yaml.SafeLoader))
+        raw = list(yaml.load_all(content, Loader=_with_local_tags(yaml.SafeLoader, content)))
     except Exception as pure:
         return YamlStream(raw=None, error=pure)
     return YamlStream(raw=raw, error=None)

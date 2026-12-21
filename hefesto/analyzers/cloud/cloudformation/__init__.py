@@ -1,9 +1,10 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 from hefesto.core.config_parse import load_json, load_yaml, yaml_installed
 
 from ..detectors import SecretDetector
 from ..finding_schema import CloudFinding, CloudLocation
+from ..visit import first_visit
 from .sensitive_names import is_hardcoded_secret, is_secret_default, is_secret_name
 
 
@@ -91,62 +92,81 @@ class CloudFormationAnalyzer:
         # 2. Check Resources (recursive)
         resources = template.get("Resources", {})
         if isinstance(resources, dict):
+            # A YAML alias is the same object as its anchor, so each mapping
+            # and list is walked once per template. Walking every alias
+            # expanded a 9-level alias bomb to 9**9 nodes (about a minute).
+            seen: Set[int] = set()
             for res_name, res_def in resources.items():
                 if not isinstance(res_def, dict):
                     continue
 
                 # Recursive walk of the resource definition
-                self._scan_resource_recursive(res_def, file_path, findings, f"Resources.{res_name}")
+                self._scan_resource_recursive(
+                    res_def, file_path, findings, f"Resources.{res_name}", seen
+                )
 
         return findings
 
     def _scan_resource_recursive(
-        self, data: Any, file_path: str, findings: List[CloudFinding], current_path: str
+        self,
+        data: Any,
+        file_path: str,
+        findings: List[CloudFinding],
+        current_path: str,
+        seen: Optional[Set[int]] = None,
     ):
+        if seen is None:
+            seen = set()
+        if not first_visit(data, seen):
+            return
         if isinstance(data, dict):
             for key, value in data.items():
                 new_path = f"{current_path}.{key}"
                 if isinstance(value, str):
-                    # Check value
-                    if is_hardcoded_secret(key, value):
-                        findings.append(
-                            CloudFinding(
-                                format="cloudformation",
-                                rule_id="CFN_S001",
-                                severity="CRITICAL",
-                                evidence=f"Resource property '{new_path}' has hardcoded value.",
-                                location=CloudLocation(path=file_path),
-                                confidence="HIGH",
-                                remediation=(
-                                    "Use dynamic reference ({{resolve:secretsmanager:...}}) "
-                                    "or Ref to parameter."
-                                ),
-                            )
-                        )
-
-                    # Also check for critical patterns in value regardless of key
-                    critical_matches = SecretDetector.check_value(value)
-                    if critical_matches:
-                        for match in critical_matches:
-                            findings.append(
-                                CloudFinding(
-                                    format="cloudformation",
-                                    rule_id="CFN_S001",
-                                    severity="CRITICAL",
-                                    evidence=(
-                                        f"Critical secret pattern found in '{new_path}': {match}"
-                                    ),
-                                    location=CloudLocation(path=file_path),
-                                    confidence="HIGH",
-                                    remediation="Revoke and rotate secret immediately.",
-                                )
-                            )
+                    self._check_resource_value(key, value, new_path, file_path, findings)
                 else:
-                    self._scan_resource_recursive(value, file_path, findings, new_path)
+                    self._scan_resource_recursive(value, file_path, findings, new_path, seen)
 
         elif isinstance(data, list):
             for i, item in enumerate(data):
-                self._scan_resource_recursive(item, file_path, findings, f"{current_path}[{i}]")
+                self._scan_resource_recursive(
+                    item, file_path, findings, f"{current_path}[{i}]", seen
+                )
+
+    @staticmethod
+    def _check_resource_value(
+        key: Any, value: str, new_path: str, file_path: str, findings: List[CloudFinding]
+    ) -> None:
+        """Secret checks for one string property of a resource."""
+        if is_hardcoded_secret(key, value):
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="CRITICAL",
+                    evidence=f"Resource property '{new_path}' has hardcoded value.",
+                    location=CloudLocation(path=file_path),
+                    confidence="HIGH",
+                    remediation=(
+                        "Use dynamic reference ({{resolve:secretsmanager:...}}) "
+                        "or Ref to parameter."
+                    ),
+                )
+            )
+
+        # Also check for critical patterns in value regardless of key
+        for match in SecretDetector.check_value(value) or []:
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="CRITICAL",
+                    evidence=f"Critical secret pattern found in '{new_path}': {match}",
+                    location=CloudLocation(path=file_path),
+                    confidence="HIGH",
+                    remediation="Revoke and rotate secret immediately.",
+                )
+            )
 
     def _check_insecure_defaults(
         self, template: Dict[str, Any], file_path: str
