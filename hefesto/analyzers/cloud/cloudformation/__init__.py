@@ -5,6 +5,7 @@ from hefesto.core.config_parse import load_json, load_yaml, yaml_installed
 from ..detectors import SecretDetector
 from ..finding_schema import CloudFinding, CloudLocation
 from ..visit import first_visit
+from .sensitive_names import is_hardcoded_secret, is_secret_default, is_secret_name
 
 
 class CloudFormationAnalyzer:
@@ -48,7 +49,7 @@ class CloudFormationAnalyzer:
                 # Check for sensitive defaults
                 default_val = config.get("Default")
                 if default_val and isinstance(default_val, str):
-                    if SecretDetector.is_suspicious_key(param_name):
+                    if is_secret_default(param_name, default_val):
                         findings.append(
                             CloudFinding(
                                 format="cloudformation",
@@ -70,7 +71,7 @@ class CloudFormationAnalyzer:
                 if str(is_no_echo).lower() == "true":
                     continue
 
-                if SecretDetector.is_suspicious_key(param_name):
+                if is_secret_name(param_name):
                     # refine: ensure we don't flag harmless params unless they really look like secrets  # noqa: E501
                     # For CFN, Type: String is common. We rely on the name + context.
                     # If it has a Default, it's definitely risky if it's a password.
@@ -137,7 +138,7 @@ class CloudFormationAnalyzer:
         key: Any, value: str, new_path: str, file_path: str, findings: List[CloudFinding]
     ) -> None:
         """Secret checks for one string property of a resource."""
-        if SecretDetector.is_suspicious_key(key) and SecretDetector.is_hardcoded_value(value):
+        if is_hardcoded_secret(key, value):
             findings.append(
                 CloudFinding(
                     format="cloudformation",
