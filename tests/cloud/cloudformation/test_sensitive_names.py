@@ -312,3 +312,48 @@ def test_integer_keys_do_not_stop_the_analysis():
     rules = sorted((f.rule_id, f.severity) for f in findings)
     assert ("CFN_I001", "HIGH") in rules  # the bucket check still runs
     assert ("CFN_S001", "CRITICAL") in rules
+
+
+@pytest.mark.parametrize("path", ["template.json", "template.yaml"])
+def test_a_secret_written_inside_a_secret_string_template_is_reported(path):
+    # The template's own name is not a secret name, but a literal password
+    # inside its JSON is one: dropping the name must not hide it.
+    template = {
+        "Resources": {
+            "Secret": {
+                "Type": "AWS::SecretsManager::Secret",
+                "Properties": {
+                    "GenerateSecretString": {
+                        "SecretStringTemplate": '{"username": "admin", "password": "hunter2pass"}',
+                        "GenerateStringKey": "token",
+                    }
+                },
+            }
+        }
+    }
+    assert _cfn_s001(template, path) == [
+        _hardcoded("Resources.Secret.Properties.GenerateSecretString.SecretStringTemplate")
+    ]
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        '{"username": "admin"}',
+        '{"username": "admin", "password": "${Password}"}',
+        '{"username": "admin", "passwordArn": "arn:aws:x"}',
+        '["password", "hunter2pass"]',
+        "not json",
+        "{",
+    ],
+)
+def test_a_secret_string_template_without_a_literal_secret_is_not_reported(inner):
+    template = {
+        "Resources": {
+            "Secret": {
+                "Type": "AWS::SecretsManager::Secret",
+                "Properties": {"GenerateSecretString": {"SecretStringTemplate": inner}},
+            }
+        }
+    }
+    assert _cfn_s001(template, "t.json") == []

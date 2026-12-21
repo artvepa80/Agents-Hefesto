@@ -10,6 +10,7 @@ those shapes; values that match a critical secret pattern (an AWS access key,
 a private key, ...) are still reported whatever the key.
 """
 
+import json
 import re
 from typing import Any, List
 
@@ -102,8 +103,34 @@ def is_secret_default(name: Any, default: str) -> bool:
 
 def is_hardcoded_secret(key: Any, value: str) -> bool:
     """A resource property whose literal string value is a secret."""
-    return (
-        is_secret_name(key)
-        and SecretDetector.is_hardcoded_value(value)
-        and not is_reference_value(value)
+    if not is_secret_name(key):
+        return _template_holds_secret(key, value)
+    return _is_literal(value)
+
+
+def _template_holds_secret(key: Any, value: str) -> bool:
+    """A JSON template (``SecretStringTemplate``) with a literal secret written inside.
+
+    The template's name is not a secret name, but ``{"password": "hunter2"}``
+    in its value is still a hardcoded secret.
+    """
+    if not isinstance(key, str) or not SecretDetector.is_suspicious_key(key):
+        return False
+    words = name_words(key)
+    if not words or words[-1] != "template":
+        return False
+    try:
+        data = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    return any(
+        isinstance(inner, str) and is_secret_name(name) and _is_literal(inner)
+        for name, inner in data.items()
     )
+
+
+def _is_literal(value: str) -> bool:
+    """A value written in the template, not a reference, a parameter or a setting."""
+    return SecretDetector.is_hardcoded_value(value) and not is_reference_value(value)
