@@ -36,15 +36,21 @@ def inline_code_text(value: Any) -> Optional[str]:
     if not isinstance(value, dict) or len(value) != 1:
         return None
     if "Fn::Sub" in value:
-        sub = value["Fn::Sub"]
-        if isinstance(sub, list) and sub:
-            sub = sub[0]
-        return sub if isinstance(sub, str) else None
-    join = value.get("Fn::Join")
-    if isinstance(join, list) and len(join) == 2 and isinstance(join[1], list):
-        separator = join[0] if isinstance(join[0], str) else ""
-        return separator.join(part for part in join[1] if isinstance(part, str))
-    return None
+        return _sub_text(value["Fn::Sub"])
+    return _join_text(value.get("Fn::Join"))
+
+
+def _sub_text(sub: Any) -> Optional[str]:
+    if isinstance(sub, list) and sub:
+        sub = sub[0]
+    return sub if isinstance(sub, str) else None
+
+
+def _join_text(join: Any) -> Optional[str]:
+    if not (isinstance(join, list) and len(join) == 2 and isinstance(join[1], list)):
+        return None
+    separator = join[0] if isinstance(join[0], str) else ""
+    return separator.join(part for part in join[1] if isinstance(part, str))
 
 
 def inline_code_secrets(code: str) -> Iterator[Tuple[int, str]]:
