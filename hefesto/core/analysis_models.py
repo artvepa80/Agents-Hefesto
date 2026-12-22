@@ -165,6 +165,9 @@ class AnalysisIssueType(str, Enum):
     ATTRIBUTE_NAME_MISMATCH = "ATTRIBUTE_NAME_MISMATCH"
     SILENT_EXCEPTION_SWALLOW = "SILENT_EXCEPTION_SWALLOW"
 
+    # Agent skills (--experimental skill-security)
+    SKILL_SUPPLY_CHAIN = "SKILL_SUPPLY_CHAIN"
+
     # Generic/External Provider
     EXTERNAL_FINDING = "EXTERNAL_FINDING"
 

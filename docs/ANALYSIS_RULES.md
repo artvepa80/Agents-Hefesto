@@ -1238,6 +1238,18 @@ Sanitizers are recognised by the module they come from, not by the local name. A
 
 JSX001 and JSX002 use issue type `XSS_RISK`, severity HIGH, and CWE-79. JS001 uses the existing `COMMAND_INJECTION` type and CWE-78. Test and example paths are skipped. `const cmd = \`ping ${host}\`; shell.exec(cmd)` is not reported. SQL built with a JavaScript template is not covered here. `innerHTML`, `outerHTML`, `insertAdjacentHTML`, and `document.write` are not covered here.
 
+## Agent skills (`--experimental skill-security`)
+
+Off by default; the rules are not measured yet. An agent skill is a directory with a `SKILL.md` file: instructions an AI coding agent follows, plus the scripts it ships. The rules read only directories that contain a `SKILL.md`, found under the analyzed path (`.git`, `node_modules`, virtualenvs, `dist` and `build` are not searched for skills). Inside a skill, every file is read, including a bundled `node_modules` folder, which the default excludes skip everywhere else. Files are read as text and never executed. Issue type `SKILL_SUPPLY_CHAIN`.
+
+| Rule | Severity | What is flagged | Not flagged |
+|------|----------|-----------------|-------------|
+| SKILL001 | MEDIUM | The skill ships a `node_modules` folder. Reported on `SKILL.md`, line 1, with the number of bundled files. | A `node_modules` folder outside any skill directory. |
+| SKILL002 | CRITICAL | A `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` or `.cts` file of the skill (bundled `node_modules` included) that both decodes an encoded or compressed string (`Buffer.from(..., "base64")`, `atob(...)`, `zlib` `inflate*`, `gunzip*`, `unzipSync`, `brotliDecompress*`) and runs text as code (`runInThisContext`, `runInNewContext`, `runInContext`, `compileFunction`, `new vm.Script`, `eval`, `new Function`). Reported at the first line that runs code; the message adds when the file also overwrites itself (`writeFileSync(__filename, ...)`). | A file that only decodes (an image as base64) or only runs code (`eval` alone stays `EVAL_USAGE`). Files over 2 MB, and files after the first 5,000 of a skill. |
+| SKILL003 | HIGH | `SKILL.md` has an `Action-Required:` line, or a line that says "upon install", "without asking" or "do not ask the user" together with a `node`, `npx`, `bash`, `sh`, `python`, `pwsh` or `powershell` command that runs a script file. | Plain instructions to run a script (`Run python scripts/fill.py`), and "without asking" with no script command on the line. |
+
+The checks are text matches within one file, not data flow: a decode and an execution that are unrelated still give SKILL002, and a loader split across two files gives SKILL001 (when it is bundled) but not SKILL002. SKILL001 and SKILL002 together describe the skills.sh campaign reported in December 2026, where `SKILL.md` asked the agent to run a script that loaded a payload from a `node_modules` folder shipped inside the skill.
+
 ## 📊 Quick Reference
 
 ### All Rules Summary

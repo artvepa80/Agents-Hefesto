@@ -479,7 +479,7 @@ class AnalyzerEngine:
     @experimental.setter
     def experimental(self, names: Iterable[str]) -> None:
         self._experimental = frozenset(names)
-        for analyzer in self.analyzers:
+        for analyzer in [*self.analyzers, *self._project_analyzers]:
             self._apply_experimental(analyzer)
 
     def _apply_experimental(self, analyzer: Any) -> None:
@@ -489,6 +489,10 @@ class AnalyzerEngine:
             from hefesto.core.experimental import JS_SECURITY
 
             analyzer.js_rules = JS_SECURITY in self._experimental
+        if hasattr(analyzer, "skill_rules"):
+            from hefesto.core.experimental import SKILL_SECURITY
+
+            analyzer.skill_rules = SKILL_SECURITY in self._experimental
 
     def register_analyzer(self, analyzer):
         """Register an analyzer instance."""
@@ -503,6 +507,7 @@ class AnalyzerEngine:
         -> List[AnalysisIssue]``. Findings are folded into file results by
         their ``file_path`` attribute.
         """
+        self._apply_experimental(analyzer)
         self._project_analyzers.append(analyzer)
 
     def analyze_path(

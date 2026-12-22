@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — `--experimental skill-security`: agent skill supply-chain rules
+
+- **Why.** In December 2026 thousands of fake agent skills on skills.sh shipped a `node_modules` folder inside the skill; a script that `SKILL.md` told the agent to run loaded a base64 + deflate string from it and ran it with `vm.runInThisContext` (a Windows infostealer). HefestoAI never read those files, because `node_modules/` is a default exclude, and `EVAL_USAGE` does not cover `vm`. On inert copies of that structure, `hefesto analyze` reported nothing.
+- **What.** `--experimental skill-security` (or `experimental: [skill-security]` in `.hefesto.yaml`) reads every directory that contains a `SKILL.md`, its bundled `node_modules` included, and adds three rules with issue type `SKILL_SUPPLY_CHAIN`: SKILL001 (MEDIUM) a skill that ships `node_modules`; SKILL002 (CRITICAL) a skill file that decodes an encoded or compressed string and runs text as code (`vm.runInThisContext` and friends, `new vm.Script`, `eval`, `new Function`); SKILL003 (HIGH) `SKILL.md` telling the agent to run a script on installation or without asking. Files are read as text and never executed. See docs/ANALYSIS_RULES.md.
+- **Off by default.** A run without the flag gives the same output as before. Not measured yet: on inert copies of the two campaign variants both get SKILL001 and SKILL002, and the 32 skills in `vercel-labs/agent-skills`, `anthropics/skills` and this repository get no SKILL finding; those copies were built from the published reports, not from the original files.
+
 ### Fixed — resource safety R1 and R3: annotated assignments are reported
 
 - **R1 (`RELIABILITY_UNBOUNDED_GLOBAL`) skipped annotated assignments.** It collected module-level containers only from plain assignments, so `_SEEN = []` mutated in a function was reported and `_SEEN: list[str] = []` was not, although both bind the same list. mypy rejects the unannotated empty literal at module level (`var-annotated`), so typed modules use the annotated form, the one R1 missed. A module-level annotated assignment with a value (a list, dict or set literal, or a `list()`, `dict()`, `set()`, `defaultdict()` or `OrderedDict()` call) that a function mutates now gets the same MEDIUM finding, with the same message, as the plain form. A declaration without a value (`_SEEN: list[str]`), class attributes and function locals are still not reported.

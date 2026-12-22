@@ -301,7 +301,7 @@ def _load_project_config(paths, config_path, option_names):
     metavar="NAMES",
     help=(
         "Comma-separated experimental features to turn on "
-        "(known: c-cpp, js-security, lang-security). "
+        "(known: c-cpp, js-security, lang-security, skill-security). "
         "Off by default; their results are not measured yet."
     ),
 )
@@ -1241,6 +1241,11 @@ def _setup_analyzer_engine(
         engine.register_project_analyzer(PackagingParityAnalyzer())
         engine.register_project_analyzer(InstallArtifactParityAnalyzer())
         engine.register_project_analyzer(CiParityAnalyzer())
+
+        # Experimental agent skill rules (off unless skill-security).
+        from hefesto.analyzers.skill_security import SkillSecurityAnalyzer
+
+        engine.register_project_analyzer(SkillSecurityAnalyzer())
 
         return engine
     except Exception as e:
