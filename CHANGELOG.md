@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — Helm `HELM_I001`: the insecure-defaults check is split into small parts (no output change)
+
+- **Same findings.** `HelmAnalyzer._check_insecure_defaults` was one 131-line function with cyclomatic complexity 17 and nesting depth 5, reported by the project's own scan. The keys that are insecure when true are now one table, and the root-user and public LoadBalancer checks are small helpers. Rule, severity, confidence, evidence, remediation and order are unchanged; new tests pin them finding for finding.
+
 ### Fixed — CloudFormation `CFN_S001`: secrets assigned in Lambda inline code
 
 - **Inline code is read.** A password or key assigned in the inline source of a Lambda function (`Code.ZipFile` of `AWS::Lambda::Function`, `InlineCode` of `AWS::Serverless::Function`, as a string, `Fn::Sub` or `Fn::Join`) was not reported: the property checks see only the name `ZipFile`. A template with short-form tags used to get a HIGH from the YAML line scan, only because it did not parse; since local tags parse, it got nothing. Such an assignment is now a HIGH `CFN_S001` with the line inside the code. Only the high-precision patterns are used (a password literal of 8 or more characters, an API or secret key of 16 or more, `aws_secret_access_key`); a `${...}` reference or a placeholder is not reported. A critical secret pattern (an AWS access key ID, a private key, ...) in inline code was already CRITICAL and is unchanged.
