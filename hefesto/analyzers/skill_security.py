@@ -190,6 +190,36 @@ def _autorun(skill_md: Path) -> Optional[AnalysisIssue]:
     return None
 
 
+def _scan_skill_files(skill_dir: Path, seen: Set[Path]) -> Tuple[List[AnalysisIssue], int]:
+    """SKILL002 findings and the number of bundled node_modules files of one skill."""
+    issues: List[AnalysisIssue] = []
+    bundled_count = 0
+    for path, bundled in _skill_files(skill_dir):
+        bundled_count += int(bundled)
+        if path in seen or path.suffix.lower() not in _JS_SUFFIXES:
+            continue
+        seen.add(path)
+        text = _read(path)
+        found = _encoded_exec(path, text) if text is not None else None
+        if found is not None:
+            issues.append(found)
+    return issues, bundled_count
+
+
+def _bundled(skill_md: Path, count: int) -> AnalysisIssue:
+    noun = "file" if count == 1 else "files"
+    return _issue(
+        skill_md,
+        1,
+        "SKILL001",
+        AnalysisIssueSeverity.MEDIUM,
+        f"Skill ships a node_modules folder ({count} {noun}); bundled "
+        "dependencies are not installed from a lockfile and are rarely reviewed",
+        "Declare dependencies in package.json and install them instead of "
+        "bundling them, or review every bundled file.",
+    )
+
+
 class SkillSecurityAnalyzer:
     """Project-level analyzer for agent skills (``--experimental skill-security``)."""
 
@@ -211,36 +241,12 @@ class SkillSecurityAnalyzer:
 
     def _analyze_skill(self, skill_dir: Path, seen: Set[Path]) -> List[AnalysisIssue]:
         skill_md = skill_dir / SKILL_FILE
-        issues: List[AnalysisIssue] = []
         autorun = _autorun(skill_md)
-        if autorun is not None:
-            issues.append(autorun)
-        bundled_count = 0
-        for path, bundled in _skill_files(skill_dir):
-            bundled_count += int(bundled)
-            if path in seen or path.suffix.lower() not in _JS_SUFFIXES:
-                continue
-            seen.add(path)
-            text = _read(path)
-            if text is None:
-                continue
-            found = _encoded_exec(path, text)
-            if found is not None:
-                issues.append(found)
+        issues: List[AnalysisIssue] = [autorun] if autorun is not None else []
+        loaders, bundled_count = _scan_skill_files(skill_dir, seen)
+        issues.extend(loaders)
         if bundled_count:
-            noun = "file" if bundled_count == 1 else "files"
-            issues.append(
-                _issue(
-                    skill_md,
-                    1,
-                    "SKILL001",
-                    AnalysisIssueSeverity.MEDIUM,
-                    f"Skill ships a node_modules folder ({bundled_count} {noun}); bundled "
-                    "dependencies are not installed from a lockfile and are rarely reviewed",
-                    "Declare dependencies in package.json and install them instead of "
-                    "bundling them, or review every bundled file.",
-                )
-            )
+            issues.append(_bundled(skill_md, bundled_count))
         return issues
 
 
