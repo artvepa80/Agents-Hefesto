@@ -14,7 +14,7 @@ DEFINITION = (
 # JavaScript and TypeScript security rules. Off by default.
 JS_SECURITY = "js-security"
 
-# Agent skill supply-chain rules (SKILL001-SKILL003). Off by default.
+# Agent skill supply-chain rules (SKILL001-SKILL004). Off by default.
 SKILL_SECURITY = "skill-security"
 
 # name -> what it turns on

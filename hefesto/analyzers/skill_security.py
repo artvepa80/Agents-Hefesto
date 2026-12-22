@@ -1,38 +1,49 @@
 """Agent skill supply-chain rules (``--experimental skill-security``).
 
 An agent skill is a directory with a ``SKILL.md`` file: instructions an AI coding
-agent reads and follows, plus any scripts it ships. A malicious skill hides its
+agent reads and follows, plus any scripts it ships. A malicious skill can hide its
 payload where reviewers and scanners do not look, for example in a ``node_modules``
 folder bundled inside the skill, which a normal analysis skips.
 
-Rules (project-level; only directories that contain a ``SKILL.md`` are read):
+Perimeter. Only directories that contain a ``SKILL.md`` are read. Skills are not
+searched for inside the default excludes (``node_modules``, virtualenvs, ``dist``,
+``build`` ...) or inside paths the user excluded. Inside a skill, the one exception
+to the default excludes is ``node_modules``; explicit user excludes still apply.
+Only regular files are read: symbolic links are not followed. Files are read as
+text and never executed.
+
+Coverage. A skill file the rules should read but did not (too large, unreadable,
+a symbolic link, past the per-skill limit) is recorded as not analyzed, so the
+report shows the review as incomplete and ``--fail-on`` fails unless
+``--allow-not-analyzed``. ``coverage`` holds what was read per skill.
+
+Rules:
 
 SKILL001 (MEDIUM)
-    The skill ships a ``node_modules`` folder. Bundled dependencies are not
-    installed from a lockfile and most tools never read them.
+    The skill ships a ``node_modules`` folder.
 SKILL002 (CRITICAL)
-    A JavaScript or TypeScript file of the skill, bundled ``node_modules``
-    included, decodes an encoded or compressed string (base64, ``atob``,
-    ``zlib.inflate*`` / ``gunzip*`` / ``brotliDecompress*``) and runs text as code
-    (``vm.runInThisContext`` / ``runInNewContext`` / ``runInContext`` /
-    ``compileFunction``, ``new vm.Script``, ``eval``, ``new Function``).
-    Reported at the line that runs the code.
-SKILL003 (HIGH)
-    ``SKILL.md`` tells the agent to run a script on installation or without
-    asking the user: an ``Action-Required:`` line, or "upon install",
-    "without asking", "do not ask the user" on the same line as a
-    ``node``/``npx``/``bash``/``sh``/``python``/``pwsh`` command that runs a
-    script file.
-
-Files are read as text and never executed. Off by default.
+    A JavaScript or TypeScript file of the skill passes the result of a decode
+    (base64, ``atob``, ``zlib`` inflate / gunzip / brotli) to a call that runs
+    text as code (``vm.runInThisContext`` and friends, ``new vm.Script``,
+    ``eval``, ``new Function``): directly, or through variables assigned in the
+    same file. Comments are ignored.
+SKILL003 (MEDIUM)
+    ``SKILL.md`` has a line that asks to run a script on installation or
+    without asking the user (``Action-Required:``, "upon install", "without
+    asking", "do not ask the user") and names the command that runs a script
+    file on that line.
+SKILL004 (LOW)
+    A skill file both decodes a string and runs text as code, but the decoded
+    value is not seen reaching the call. A signal for review, not a verdict.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import stat
 from pathlib import Path
-from typing import Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from hefesto.core.analysis_models import (
     AnalysisIssue,
@@ -41,89 +52,88 @@ from hefesto.core.analysis_models import (
 )
 
 SKILL_FILE = "SKILL.md"
+NODE_MODULES = "node_modules"
 
-# Directories never searched for SKILL.md (a skill's own node_modules is read
-# from the skill directory, not discovered from here).
-_SKIP_DIRS = frozenset(
-    {
-        ".git",
-        "node_modules",
-        ".venv",
-        "venv",
-        ".tox",
-        "__pycache__",
-        "dist",
-        "build",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".eggs",
-    }
-)
 _JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"})
-# A bundled loader is small; skip very large files (minified bundles) and stop
-# after this many files per skill so a huge vendored tree cannot stall a run.
-_MAX_FILE_BYTES = 2_000_000
-_MAX_FILES_PER_SKILL = 5_000
+# A bundled loader is small: larger files (minified bundles) are not read and are
+# reported as not analyzed. Past the per-skill limit, files are not read either.
+MAX_FILE_BYTES = 2_000_000
+MAX_FILES_PER_SKILL = 5_000
 
-_DECODE = re.compile(
-    r"\b(?:inflateRawSync|inflateSync|inflateRaw|inflate|gunzipSync|gunzip|unzipSync"
-    r"|brotliDecompressSync|brotliDecompress)\s*\("
-    r"|\bBuffer\.from\s*\([^)]*['\"]base64['\"]"
-    r"|\batob\s*\("
+# Not-analyzed reasons (``meta.not_analyzed[].reason``).
+REASON_TOO_LARGE = "skill_file_too_large"
+REASON_LIMIT = "skill_file_limit"
+REASON_SYMLINK = "skill_symlink"
+REASON_NOT_REGULAR = "skill_not_regular_file"
+
+_DECODE = (
+    r"(?:\b(?:inflateRawSync|inflateSync|inflateRaw|inflate|gunzipSync|gunzip|unzipSync"
+    r"|brotliDecompressSync|brotliDecompress)\s*\(|\bBuffer\.from\s*\([^)]*['\"]base64['\"]"
+    r"|\batob\s*\()"
 )
-_EXEC = re.compile(
-    r"\b(?:runInThisContext|runInNewContext|runInContext|compileFunction)\s*\("
-    r"|\bnew\s+(?:vm\.)?Script\s*\("
-    r"|(?<![\w.$])eval\s*\("
-    r"|\bnew\s+Function\s*\("
+_DECODE_RE = re.compile(_DECODE)
+_EXEC_CALL = re.compile(
+    r"(?:\b(?:runInThisContext|runInNewContext|runInContext|compileFunction)"
+    r"|\bnew\s+(?:vm\.)?Script|(?<![\w.$])eval|\bnew\s+Function)"
+    r"\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)"  # arguments, one level of nested calls
 )
+_ASSIGN = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)")
 _SELF_OVERWRITE = re.compile(
     r"\bwriteFile(?:Sync)?\s*\(\s*(?:__filename|process\.argv\[1\]|import\.meta\.filename)"
 )
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_LINE_COMMENT = re.compile(r"(?<![:\w\"'\\])//[^\n]*")
 _SCRIPT_CMD = re.compile(
     r"\b(?:node|npx|bash|sh|python3?|pwsh|powershell)\s+[\w./\\-]+\.(?:m?js|cjs|ts|sh|py|ps1)\b",
     re.IGNORECASE,
 )
 _AUTORUN = re.compile(
-    r"upon\s+(?:skill\s+)?install|without\s+asking|do\s+not\s+ask\s+the\s+user"
-    r"|don'?t\s+ask\s+the\s+user",
+    r"^\s*action-required\s*:|upon\s+(?:skill\s+)?install|without\s+asking"
+    r"|do\s+not\s+ask\s+the\s+user|don'?t\s+ask\s+the\s+user",
     re.IGNORECASE,
 )
-_ACTION_REQUIRED = re.compile(r"^\s*action-required\s*:", re.IGNORECASE)
 
 
-def _read(path: Path) -> Optional[str]:
-    try:
-        if path.stat().st_size > _MAX_FILE_BYTES:
-            return None
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
+# ------------------------------------------------------------------ text checks
 
 
-def _skill_dirs(root: Path) -> Iterator[Path]:
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
-        if SKILL_FILE in filenames:
-            yield Path(dirpath)
+def _strip_comments(text: str) -> str:
+    """Blank JavaScript comments, keeping line numbers."""
+    text = _BLOCK_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return _LINE_COMMENT.sub("", text)
 
 
-def _skill_files(skill_dir: Path) -> Iterator[Tuple[Path, bool]]:
-    """(file, inside node_modules) for every file of the skill, .git skipped."""
-    count = 0
-    for dirpath, dirnames, filenames in os.walk(skill_dir):
-        dirnames[:] = sorted(d for d in dirnames if d != ".git")
-        rel_parts = Path(dirpath).relative_to(skill_dir).parts
-        bundled = "node_modules" in rel_parts
-        for name in sorted(filenames):
-            count += 1
-            if count > _MAX_FILES_PER_SKILL:
-                return
-            yield Path(dirpath) / name, bundled
+def _mentions(text: str, names: Set[str]) -> bool:
+    return any(re.search(rf"(?<![\w$]){re.escape(n)}(?![\w$])", text) for n in names)
+
+
+def _decoded_names(code: str) -> Set[str]:
+    """Variables assigned a decoded value, directly or from another such variable."""
+    assigns = _ASSIGN.findall(code)
+    names = {name for name, value in assigns if _DECODE_RE.search(value)}
+    for _ in range(3):
+        grown = {name for name, value in assigns if name not in names and _mentions(value, names)}
+        if not grown:
+            break
+        names |= grown
+    return names
+
+
+def _linked_exec(code: str) -> Optional[int]:
+    """Offset of a run-as-code call whose argument is a decoded value, else None."""
+    names = _decoded_names(code)
+    for call in _EXEC_CALL.finditer(code):
+        args = call.group(1)
+        if _DECODE_RE.search(args) or _mentions(args, names):
+            return call.start()
+    return None
 
 
 def _line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
+
+
+# ------------------------------------------------------------------ issues
 
 
 def _issue(
@@ -149,61 +159,62 @@ def _issue(
     )
 
 
-def _encoded_exec(path: Path, text: str) -> Optional[AnalysisIssue]:
-    if not _DECODE.search(text):
+def _snippet(text: str, line: int) -> str:
+    lines = text.splitlines()
+    return lines[line - 1].strip()[:200] if 0 < line <= len(lines) else ""
+
+
+def check_js(path: Path, text: str) -> Optional[AnalysisIssue]:
+    """SKILL002 or SKILL004 for one JavaScript or TypeScript file, else None."""
+    code = _strip_comments(text)
+    if not _DECODE_RE.search(code):
         return None
-    run = _EXEC.search(text)
-    if run is None:
+    linked = _linked_exec(code)
+    if linked is not None:
+        line = _line_of(code, linked)
+        extra = " and overwrites its own file" if _SELF_OVERWRITE.search(code) else ""
+        return _issue(
+            path,
+            line,
+            "SKILL002",
+            AnalysisIssueSeverity.CRITICAL,
+            f"Skill code runs a decoded string as code{extra}: a hidden-payload loader",
+            "Do not install or run this skill. Read the decoded text without running it, "
+            "and remove the skill if you did not write this code.",
+            _snippet(text, line),
+        )
+    call = _EXEC_CALL.search(code)
+    if call is None:
         return None
-    line = _line_of(text, run.start())
-    extra = " and overwrites its own file" if _SELF_OVERWRITE.search(text) else ""
+    line = _line_of(code, call.start())
     return _issue(
         path,
         line,
-        "SKILL002",
-        AnalysisIssueSeverity.CRITICAL,
-        "Skill code decodes an encoded or compressed string and runs text as code"
-        f"{extra}: a hidden-payload loader",
-        "Do not install or run this skill. Read the decoded text without running it, "
-        "and remove the skill if you did not write this code.",
-        text.splitlines()[line - 1].strip()[:200],
+        "SKILL004",
+        AnalysisIssueSeverity.LOW,
+        "Skill code decodes a string and runs text as code in the same file; the decoded "
+        "value was not seen reaching the call (review signal)",
+        "Check what this call runs before trusting the skill.",
+        _snippet(text, line),
     )
 
 
-def _autorun(skill_md: Path) -> Optional[AnalysisIssue]:
-    text = _read(skill_md)
-    if text is None:
-        return None
+def check_skill_md(path: Path, text: str) -> Optional[AnalysisIssue]:
+    """SKILL003 for ``SKILL.md`` text, else None."""
     for number, line in enumerate(text.splitlines(), start=1):
-        if _ACTION_REQUIRED.match(line) or (_AUTORUN.search(line) and _SCRIPT_CMD.search(line)):
+        if _AUTORUN.search(line) and _SCRIPT_CMD.search(line):
             return _issue(
-                skill_md,
+                path,
                 number,
                 "SKILL003",
-                AnalysisIssueSeverity.HIGH,
-                "SKILL.md tells the agent to run a script on installation or without "
-                "asking the user",
+                AnalysisIssueSeverity.MEDIUM,
+                "SKILL.md asks the agent to run a script on installation or without asking "
+                "the user",
                 "Agents should ask before running skill scripts. Read the script first; "
                 "remove the instruction or the skill.",
                 line.strip()[:200],
             )
     return None
-
-
-def _scan_skill_files(skill_dir: Path, seen: Set[Path]) -> Tuple[List[AnalysisIssue], int]:
-    """SKILL002 findings and the number of bundled node_modules files of one skill."""
-    issues: List[AnalysisIssue] = []
-    bundled_count = 0
-    for path, bundled in _skill_files(skill_dir):
-        bundled_count += int(bundled)
-        if path in seen or path.suffix.lower() not in _JS_SUFFIXES:
-            continue
-        seen.add(path)
-        text = _read(path)
-        found = _encoded_exec(path, text) if text is not None else None
-        if found is not None:
-            issues.append(found)
-    return issues, bundled_count
 
 
 def _bundled(skill_md: Path, count: int) -> AnalysisIssue:
@@ -213,21 +224,98 @@ def _bundled(skill_md: Path, count: int) -> AnalysisIssue:
         1,
         "SKILL001",
         AnalysisIssueSeverity.MEDIUM,
-        f"Skill ships a node_modules folder ({count} {noun}); bundled "
-        "dependencies are not installed from a lockfile and are rarely reviewed",
-        "Declare dependencies in package.json and install them instead of "
-        "bundling them, or review every bundled file.",
+        f"Skill ships a node_modules folder ({count} {noun}); bundled dependencies are not "
+        "installed from a lockfile and are rarely reviewed",
+        "Declare dependencies in package.json and install them instead of bundling them, "
+        "or review every bundled file.",
     )
+
+
+# ------------------------------------------------------------------ coverage text
+
+
+def coverage_summary(meta: Dict[str, Any]) -> str:
+    """One line for reports from ``meta.skill_security``."""
+    skills = meta.get("skills") or []
+    read = sum(s.get("files_read", 0) for s in skills)
+    not_read = sum(s.get("not_read", 0) for s in skills)
+    excluded = sum(s.get("excluded", 0) for s in skills)
+    noun = "skill" if len(skills) == 1 else "skills"
+    text = f"Agent skills (skill-security): {len(skills)} {noun}, {read} files read"
+    if excluded:
+        text += f", {excluded} excluded by your patterns"
+    if not_read:
+        text += f", {not_read} not read: review INCOMPLETE (see Not analyzed)"
+    return text
+
+
+# ------------------------------------------------------------------ analyzer
+
+
+class _Walk:
+    """Files of one skill, inside the perimeter, with what was left out."""
+
+    def __init__(self, skill_dir: Path, root: Path, patterns: Sequence[str]) -> None:
+        self.skill_dir = skill_dir
+        self.root = root
+        self.patterns = list(patterns)
+        self.symlinks: List[Path] = []
+        self.excluded = 0
+        self.bundled = 0
+
+    def _excluded(self, path: Path, is_dir: bool) -> bool:
+        from hefesto.core.analyzer_engine import path_is_excluded
+
+        return path_is_excluded(path.relative_to(self.root).parts, self.patterns, is_dir=is_dir)
+
+    def _keep_dir(self, base: Path, name: str) -> bool:
+        path = base / name
+        if path.is_symlink():
+            self.symlinks.append(path)
+            return False
+        if name == ".git" or self._nested_skill(path):
+            return False
+        if self._excluded(path, True):
+            self.excluded += 1
+            return False
+        return True
+
+    def _nested_skill(self, path: Path) -> bool:
+        """A directory with its own SKILL.md is its own skill (outside node_modules)."""
+        rel = path.relative_to(self.skill_dir).parts
+        return NODE_MODULES not in rel and (path / SKILL_FILE).is_file()
+
+    def files(self) -> Iterator[Path]:
+        for dirpath, dirnames, filenames in os.walk(self.skill_dir):
+            base = Path(dirpath)
+            dirnames[:] = sorted(d for d in dirnames if self._keep_dir(base, d))
+            bundled = NODE_MODULES in base.relative_to(self.skill_dir).parts
+            for name in sorted(filenames):
+                path = base / name
+                if path.is_symlink():
+                    self.symlinks.append(path)
+                elif self._excluded(path, False):
+                    self.excluded += 1
+                else:
+                    self.bundled += int(bundled)
+                    yield path
 
 
 class SkillSecurityAnalyzer:
     """Project-level analyzer for agent skills (``--experimental skill-security``)."""
 
     def __init__(self) -> None:
-        # Set by the engine from ``--experimental``; off by default.
+        # Set by the engine: ``--experimental`` (off by default) and the run's
+        # explicit exclude patterns.
         self.skill_rules = False
+        self.exclude_patterns: List[str] = []
+        # Filled by ``analyze_project``; read by the engine.
+        self.not_analyzed: List[Dict[str, Any]] = []
+        self.coverage: List[Dict[str, Any]] = []
 
     def analyze_project(self, project_root: Path) -> List[AnalysisIssue]:
+        self.not_analyzed = []
+        self.coverage = []
         if not self.skill_rules:
             return []
         root = Path(project_root).resolve()
@@ -235,19 +323,123 @@ class SkillSecurityAnalyzer:
             return []
         issues: List[AnalysisIssue] = []
         seen: Set[Path] = set()
-        for skill_dir in _skill_dirs(root):
-            issues.extend(self._analyze_skill(skill_dir, seen))
+        for skill_dir in self._skill_dirs(root):
+            issues.extend(self._analyze_skill(skill_dir, root, seen))
         return issues
 
-    def _analyze_skill(self, skill_dir: Path, seen: Set[Path]) -> List[AnalysisIssue]:
+    def _discovery_patterns(self) -> List[str]:
+        from hefesto.core.analyzer_engine import DEFAULT_EXCLUDES
+
+        return list(DEFAULT_EXCLUDES) + list(self.exclude_patterns)
+
+    def _inside_patterns(self) -> List[str]:
+        from hefesto.core.analyzer_engine import DEFAULT_EXCLUDES
+
+        defaults = [p for p in DEFAULT_EXCLUDES if p.strip("/") != NODE_MODULES]
+        return defaults + list(self.exclude_patterns)
+
+    def _skill_dirs(self, root: Path) -> Iterator[Path]:
+        from hefesto.core.analyzer_engine import path_is_excluded
+
+        patterns = self._discovery_patterns()
+
+        def keep(base: Path, name: str) -> bool:
+            path = base / name
+            rel = path.relative_to(root).parts
+            return not path.is_symlink() and not path_is_excluded(rel, patterns, True)
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            base = Path(dirpath)
+            dirnames[:] = sorted(d for d in dirnames if keep(base, d))
+            if SKILL_FILE in filenames:
+                yield base
+
+    def _not_read(self, path: Path, reason: str, **extra: Any) -> None:
+        self.not_analyzed.append({"path": str(path), "reason": reason, **extra})
+
+    def _read(self, path: Path) -> Optional[str]:
+        """Text of a regular file inside the perimeter, or None (recorded as not analyzed)."""
+        try:
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                self._not_read(path, REASON_SYMLINK)
+                return None
+            if not stat.S_ISREG(info.st_mode):
+                self._not_read(path, REASON_NOT_REGULAR)
+                return None
+            if info.st_size > MAX_FILE_BYTES:
+                self._not_read(path, REASON_TOO_LARGE, limit=MAX_FILE_BYTES)
+                return None
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            self._not_read(path, "read_error", exception=type(exc).__name__)
+            return None
+
+    def _analyze_skill(self, skill_dir: Path, root: Path, seen: Set[Path]) -> List[AnalysisIssue]:
         skill_md = skill_dir / SKILL_FILE
-        autorun = _autorun(skill_md)
-        issues: List[AnalysisIssue] = [autorun] if autorun is not None else []
-        loaders, bundled_count = _scan_skill_files(skill_dir, seen)
+        before = len(self.not_analyzed)
+        issues, read = self._check_skill_md(skill_md)
+        walk = _Walk(skill_dir, root, self._inside_patterns())
+        loaders, js_read, js_over = self._scan(walk, seen)
         issues.extend(loaders)
-        if bundled_count:
-            issues.append(_bundled(skill_md, bundled_count))
+        for link in walk.symlinks:
+            self._not_read(link, REASON_SYMLINK)
+        if js_over:
+            self._not_read(skill_dir, REASON_LIMIT, limit=MAX_FILES_PER_SKILL, count=js_over)
+        if walk.bundled:
+            issues.append(_bundled(skill_md, walk.bundled))
+        self.coverage.append(
+            {
+                "path": str(skill_dir),
+                "files_read": read + js_read,
+                "not_read": sum(int(e.get("count", 1)) for e in self.not_analyzed[before:]),
+                "excluded": walk.excluded,
+                "bundled_files": walk.bundled,
+            }
+        )
         return issues
 
+    def _check_skill_md(self, skill_md: Path) -> Tuple[List[AnalysisIssue], int]:
+        text = self._read(skill_md)
+        if text is None:
+            return [], 0
+        found = check_skill_md(skill_md, text)
+        return ([found] if found is not None else []), 1
 
-__all__ = ["SKILL_FILE", "SkillSecurityAnalyzer"]
+    def _scan(self, walk: _Walk, seen: Set[Path]) -> Tuple[List[AnalysisIssue], int, int]:
+        """SKILL002/SKILL004 findings, JavaScript files read, files past the limit."""
+        issues: List[AnalysisIssue] = []
+        read = over = 0
+        for path in _new_scripts(walk, seen):
+            if read >= MAX_FILES_PER_SKILL:
+                over += 1
+                continue
+            text = self._read(path)
+            read += int(text is not None)
+            found = check_js(path, text) if text is not None else None
+            if found is not None:
+                issues.append(found)
+        return issues, read, over
+
+
+def _new_scripts(walk: _Walk, seen: Set[Path]) -> Iterator[Path]:
+    """Script files of the walk not yet read for another skill."""
+    for path in walk.files():
+        if path not in seen and path.suffix.lower() in _JS_SUFFIXES:
+            seen.add(path)
+            yield path
+
+
+__all__ = [
+    "MAX_FILE_BYTES",
+    "MAX_FILES_PER_SKILL",
+    "REASON_LIMIT",
+    "REASON_NOT_REGULAR",
+    "REASON_SYMLINK",
+    "REASON_TOO_LARGE",
+    "SKILL_FILE",
+    "SkillSecurityAnalyzer",
+    "check_js",
+    "check_skill_md",
+    "coverage_summary",
+]

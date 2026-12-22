@@ -759,7 +759,7 @@ experimental:               # --experimental (comma-separated; the CLI value rep
   - c-cpp                   # C and C++ files (docs/c-cpp.md)
   - lang-security           # C#, Go, Rust, C and C++ security rules (docs/ANALYSIS_RULES.md)
   - js-security             # JavaScript and TypeScript rules (docs/ANALYSIS_RULES.md)
-  - skill-security          # agent skill supply-chain rules SKILL001-SKILL003 (docs/ANALYSIS_RULES.md)
+  - skill-security          # agent skill supply-chain rules SKILL001-SKILL004 (docs/ANALYSIS_RULES.md)
 ```
 
 - **Excluded by default:** `.venv/`, `venv/`, `.tox/`, `node_modules/`,
