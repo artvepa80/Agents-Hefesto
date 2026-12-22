@@ -467,3 +467,41 @@ def test_coverage_in_json_text_and_sarif(tmp_path: Path) -> None:
     ).stdout
     notes = json.loads(sarif)["runs"][0]["invocations"][0]["toolExecutionNotifications"]
     assert any("Agent skills (skill-security)" in n["message"]["text"] for n in notes)
+
+
+# ----------------------------------------------------------------- shared names
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # same name, two functions: the decoded `code` never reaches the call
+        "function a() {\n"
+        "  const code = zlib.inflateRawSync(Buffer.from(P, 'base64')).toString();\n"
+        "  return code.length;\n"
+        "}\n"
+        "function b() {\n"
+        "  const code = 'return 1';\n"
+        "  return new Function(code)();\n"
+        "}\n",
+        # same name, two blocks
+        "if (x) { let src = atob(P); log(src); }\n"
+        "else { let src = 'return 2'; run(new Function(src)); }\n",
+        # reassigned to a constant before the call
+        "let code = atob(P);\nlog(code);\ncode = 'return 3';\nnew Function(code)();\n",
+    ],
+)
+def test_shared_name_is_not_a_link(tmp_path: Path, code: str) -> None:
+    root = _tree(tmp_path, {"s/SKILL.md": _SKILL_PLAIN, "s/a.js": code})
+    assert [(i.rule_id, i.severity.value) for i in _analyze(root)] == [("SKILL004", "LOW")]
+
+
+def test_decoded_value_in_an_outer_block_is_still_linked(tmp_path: Path) -> None:
+    code = (
+        "const src = zlib.inflateRawSync(Buffer.from(P, 'base64')).toString();\n"
+        "function run() {\n"
+        "  if (ok) { vm.runInThisContext(src); }\n"
+        "}\n"
+    )
+    root = _tree(tmp_path, {"s/SKILL.md": _SKILL_PLAIN, "s/a.js": code})
+    assert [(i.rule_id, i.line) for i in _analyze(root)] == [("SKILL002", 3)]

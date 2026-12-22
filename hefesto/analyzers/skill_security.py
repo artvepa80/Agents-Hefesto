@@ -25,8 +25,10 @@ SKILL002 (CRITICAL)
     A JavaScript or TypeScript file of the skill passes the result of a decode
     (base64, ``atob``, ``zlib`` inflate / gunzip / brotli) to a call that runs
     text as code (``vm.runInThisContext`` and friends, ``new vm.Script``,
-    ``eval``, ``new Function``): directly, or through variables assigned in the
-    same file. Comments are ignored.
+    ``eval``, ``new Function``): directly, or through variables. A name
+    resolves to its latest declaration whose block contains the use, then to
+    its latest reassignment before the use. A textual link, not a proven data
+    flow. Comments are ignored.
 SKILL003 (MEDIUM)
     ``SKILL.md`` has a line that asks to run a script on installation or
     without asking the user (``Action-Required:``, "upon install", "without
@@ -77,7 +79,6 @@ _EXEC_CALL = re.compile(
     r"|\bnew\s+(?:vm\.)?Script|(?<![\w.$])eval|\bnew\s+Function)"
     r"\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)"  # arguments, one level of nested calls
 )
-_ASSIGN = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)")
 _SELF_OVERWRITE = re.compile(
     r"\bwriteFile(?:Sync)?\s*\(\s*(?:__filename|process\.argv\[1\]|import\.meta\.filename)"
 )
@@ -103,28 +104,90 @@ def _strip_comments(text: str) -> str:
     return _LINE_COMMENT.sub("", text)
 
 
-def _mentions(text: str, names: Set[str]) -> bool:
-    return any(re.search(rf"(?<![\w$]){re.escape(n)}(?![\w$])", text) for n in names)
+_STRING = re.compile(r"'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`")
+_WRITE = re.compile(
+    r"(?:\b(const|let|var)\s+)?(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([^;\n]+)"
+)
+_IDENT = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
 
 
-def _decoded_names(code: str) -> Set[str]:
-    """Variables assigned a decoded value, directly or from another such variable."""
-    assigns = _ASSIGN.findall(code)
-    names = {name for name, value in assigns if _DECODE_RE.search(value)}
-    for _ in range(3):
-        grown = {name for name, value in assigns if name not in names and _mentions(value, names)}
-        if not grown:
-            break
-        names |= grown
-    return names
+def _mask_strings(code: str) -> str:
+    """The code with string contents blanked (same length), so braces in strings do not count."""
+    return _STRING.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + "'", code)
+
+
+def _enclosing_blocks(code: str, positions: Sequence[int]) -> Dict[int, Tuple[int, int]]:
+    """For each position, the innermost ``{...}`` span around it (string contents ignored).
+
+    One sweep over braces and positions; a position outside every brace gets
+    the whole file.
+    """
+    braces = [(m.start(), m.group(0)) for m in re.finditer(r"[{}]", _mask_strings(code))]
+    events = sorted(braces + [(pos, "@") for pos in set(positions)])
+    opened: Dict[int, int] = {}
+    ends: Dict[int, int] = {}
+    stack: List[int] = []
+    for pos, kind in events:
+        if kind == "@":
+            opened[pos] = stack[-1] if stack else -1
+        elif kind == "{":
+            stack.append(pos)
+        elif stack:
+            ends[stack.pop()] = pos
+    whole = len(code) + 1
+    return {pos: (start, ends.get(start, whole)) for pos, start in opened.items()}
+
+
+class _Scopes:
+    """A textual approximation of JavaScript scopes for one file.
+
+    A name used at a position resolves to its latest ``const``/``let``/``var``
+    declaration whose block contains that position, then to the latest plain
+    assignment of the name between that declaration and the position. This is
+    a text match, not a parse: it does not prove a data flow.
+    """
+
+    def __init__(self, code: str) -> None:
+        self.writes = [
+            (m.start(), m.group(2), m.group(3), m.group(1) is not None)
+            for m in _WRITE.finditer(code)
+        ]
+        self.blocks = _enclosing_blocks(code, [w[0] for w in self.writes])
+
+    def _value(self, name: str, pos: int) -> Optional[Tuple[int, str]]:
+        """(position, right-hand side) of the write that ``name`` has at ``pos``."""
+        visible = [
+            w for w in self.writes if w[1] == name and w[3] and w[0] < pos and self._sees(w, pos)
+        ]
+        if not visible:
+            return None
+        decl = max(visible, key=lambda w: w[0])
+        later = [w for w in self.writes if w[1] == name and not w[3] and decl[0] < w[0] < pos]
+        chosen = max(later, key=lambda w: w[0]) if later else decl
+        return chosen[0], chosen[2]
+
+    def _sees(self, write: Tuple[int, str, str, bool], pos: int) -> bool:
+        start, end = self.blocks[write[0]]
+        return start < pos < end
+
+    def decoded(self, text: str, pos: int, depth: int = 3) -> bool:
+        """True if ``text`` at ``pos`` decodes, or names a value that was decoded."""
+        if _DECODE_RE.search(text):
+            return True
+        if depth == 0:
+            return False
+        for name in set(_IDENT.findall(text)):
+            value = self._value(name, pos)
+            if value is not None and self.decoded(value[1], value[0], depth - 1):
+                return True
+        return False
 
 
 def _linked_exec(code: str) -> Optional[int]:
     """Offset of a run-as-code call whose argument is a decoded value, else None."""
-    names = _decoded_names(code)
+    scopes = _Scopes(code)
     for call in _EXEC_CALL.finditer(code):
-        args = call.group(1)
-        if _DECODE_RE.search(args) or _mentions(args, names):
+        if scopes.decoded(call.group(1), call.start()):
             return call.start()
     return None
 
