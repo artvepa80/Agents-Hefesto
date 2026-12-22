@@ -74,7 +74,7 @@ class InsecureDefaultsDetector:
         """
         try:
             p = int(port)
-        except Exception:
+        except (TypeError, ValueError, OverflowError):
             return False
         return p in cls.SENSITIVE_PORTS
 

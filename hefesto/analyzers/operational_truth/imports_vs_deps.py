@@ -187,7 +187,7 @@ class ImportsVsDepsAnalyzer:
                     if line.strip().startswith("[project]"):
                         project_line = idx
                         break
-        except Exception:
+        except (OSError, UnicodeDecodeError):
             pass
 
         return declared, project_line
