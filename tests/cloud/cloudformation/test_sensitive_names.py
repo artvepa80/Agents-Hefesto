@@ -11,6 +11,7 @@ import pytest
 
 from hefesto.analyzers.cloud.cloudformation import ANALYZERS
 from hefesto.analyzers.cloud.cloudformation.sensitive_names import (
+    is_placeholder,
     is_reference_value,
     is_secret_name,
     name_words,
@@ -357,3 +358,95 @@ def test_a_secret_string_template_without_a_literal_secret_is_not_reported(inner
         }
     }
     assert _cfn_s001(template, "t.json") == []
+
+
+# Placeholders: a value that is a marker to replace, not a credential. It is
+# still reported, because CloudFormation deploys the marker as the password if
+# nobody replaces it, but as MEDIUM so it does not block a HIGH or CRITICAL gate.
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "<PASSWORD_UPDATE_ME>",
+        "<>",
+        "<your-password>",
+        "Bearer <<Enter your APIKeyValue>>",
+        "xoxb-ENTER YOUR BOT'S ACCESS TOKEN HERE",
+        "CHANGE_ME",
+        "changeme",
+        "REPLACE-ME",
+        "update_me",
+        "PLACEHOLDER",
+        "YOUR_PASSWORD",
+        "your-api-key",
+        "xxxxxxxx",
+    ],
+)
+def test_placeholders(value):
+    assert is_placeholder(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "password123",
+        "ChangeMe123!",
+        "Sup3rS3cret<x",
+        "secret-token",
+        "b@dP@$sW0rD",
+        "MySecretPassword123",
+        "xxxxxxx1",
+        "dummy-value",
+    ],
+)
+def test_values_that_are_not_placeholders(value):
+    assert not is_placeholder(value)
+
+
+def _placeholder(path):
+    return (
+        "MEDIUM",
+        f"Resource property '{path}' has a placeholder credential; replace it before deploying.",
+    )
+
+
+@pytest.mark.parametrize("path", ["template.json", "template.yaml"])
+def test_a_placeholder_credential_is_medium_and_a_real_one_stays_critical(path):
+    template = {
+        "Parameters": {
+            "AdminPassword": {"Type": "String", "Default": "<CHANGE_ME>", "NoEcho": "true"},
+            "DBPassword": {"Type": "String", "Default": "changeme123", "NoEcho": "true"},
+        },
+        "Resources": {
+            "Placeholder": {
+                "Type": "AWS::RDS::DBInstance",
+                "Properties": {"MasterUserPassword": "<PASSWORD_UPDATE_ME>"},
+            },
+            "Real": {
+                "Type": "AWS::RDS::DBInstance",
+                "Properties": {"MasterUserPassword": "ChangeMe123!"},
+            },
+        },
+    }
+    assert _cfn_s001(template, path) == [
+        _hardcoded("Resources.Real.Properties.MasterUserPassword"),
+        ("HIGH", "Parameter 'DBPassword' has hardcoded default value."),
+        ("MEDIUM", "Parameter 'AdminPassword' has a placeholder default value."),
+        _placeholder("Resources.Placeholder.Properties.MasterUserPassword"),
+    ]
+
+
+def test_a_critical_pattern_next_to_a_placeholder_is_still_critical():
+    template = {
+        "Resources": {
+            "Fn": {
+                "Type": "AWS::Lambda::Function",
+                "Properties": {
+                    "Environment": {"Variables": {"API_TOKEN": "<AKIAIOSFODNN7EXAMPLE>"}},
+                },
+            }
+        }
+    }
+    severities = sorted(severity for severity, _ in _cfn_s001(template, "t.json"))
+    assert severities == ["CRITICAL", "MEDIUM"]

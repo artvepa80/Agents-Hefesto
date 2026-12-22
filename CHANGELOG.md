@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — CloudFormation `CFN_S001`: a placeholder credential is MEDIUM
+
+- **Placeholders are not leaked credentials.** A secret property or parameter default whose value is a marker to replace (`<PASSWORD_UPDATE_ME>`, `<>`, `"Bearer <<Enter your key>>"`, `ENTER YOUR TOKEN HERE`, `CHANGE_ME`, `YOUR_PASSWORD`, `xxxx`) was a CRITICAL (property) or HIGH (parameter default) `CFN_S001`, so it failed a `--fail-on HIGH` or `--fail-on CRITICAL` gate like a real password. It is now a MEDIUM `CFN_S001` that says the value is a placeholder to replace before deploying: CloudFormation deploys the marker itself as the password if nobody replaces it, so it is still reported. Only exact markers count: `ChangeMe123!` is a real password and stays CRITICAL, and a critical secret pattern (an AWS access key ID, a private key, ...) is CRITICAL whatever surrounds it. Upgrade note: a gate at HIGH or CRITICAL no longer fails on a placeholder credential alone.
+
 ### Fixed — CI drift checks inside CI, AWS errors in the drift client, narrower exception handlers
 
 - **CI drift inside CI.** `OT-CI-001` (local Python not in the CI matrix) and `OT-CI-002` (a CI tool not installed locally) compare the machine running the analysis with the CI config. Inside a CI job (`CI=true` or `GITHUB_ACTIONS=true`) that machine is the runner, so they reported the runner rather than the repository, for example "flake8 not found locally" in a code-scanning upload. They now run only outside CI. `OT-CI-003` (flake8 config drift) compares two files and still runs everywhere. Upgrade note: `hefesto analyze` in a CI job no longer reports `OT-CI-001` or `OT-CI-002`.
