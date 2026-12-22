@@ -65,6 +65,8 @@ def get_user(user_id):
 
 **What**: `Session()`, `connect()`, `create_engine()`, etc. assigned
 inside a function without a context manager (`with`) or explicit `.close()`.
+The assignment can be plain or annotated
+(`session: requests.Session = requests.Session()`).
 
 **Trigger pattern**:
 ```python

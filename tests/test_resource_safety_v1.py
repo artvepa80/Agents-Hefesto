@@ -173,6 +173,113 @@ def test_r3_self_attribute_with_close_method_no_finding():
     )
 
 
+def _r3_findings(code: str):
+    """Run the pack on inline module source and return only its R3 findings."""
+    issues = ResourceSafetyAnalyzer().analyze(None, "mod.py", textwrap.dedent(code))
+    return [i for i in issues if i.issue_type == AnalysisIssueType.RELIABILITY_SESSION_LIFECYCLE]
+
+
+@pytest.mark.parametrize(
+    "code, annotation, line, assigned_to",
+    [
+        pytest.param(
+            """\
+            import sqlite3
+
+
+            def query(path: str) -> list:
+                conn: sqlite3.Connection = sqlite3.connect(path)
+                return conn.execute("select 1").fetchall()
+            """,
+            ": sqlite3.Connection",
+            5,
+            "conn",
+            id="local",
+        ),
+        pytest.param(
+            """\
+            import aiohttp
+
+
+            class Client:
+                def __init__(self) -> None:
+                    self._session: aiohttp.ClientSession = aiohttp.ClientSession()
+            """,
+            ": aiohttp.ClientSession",
+            6,
+            "self._session",
+            id="self-attribute",
+        ),
+    ],
+)
+def test_r3_annotated_assignment_reported_like_plain_assignment(
+    code, annotation, line, assigned_to
+):
+    """``conn: Connection = connect()`` leaks exactly like ``conn = connect()``."""
+    plain_r3 = _r3_findings(code.replace(annotation, "", 1))
+    annotated_r3 = _r3_findings(code)
+
+    assert len(plain_r3) == 1
+    assert len(annotated_r3) == 1
+    finding = annotated_r3[0]
+    assert finding.line == line
+    assert finding.severity == AnalysisIssueSeverity.MEDIUM
+    assert f"assigned to '{assigned_to}'" in finding.message
+    assert finding.to_dict() == plain_r3[0].to_dict()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            """
+            import sqlite3
+
+
+            def query(path: str) -> list:
+                conn: sqlite3.Connection = sqlite3.connect(path)
+                try:
+                    return conn.execute("select 1").fetchall()
+                finally:
+                    conn.close()
+            """,
+            id="local-closed",
+        ),
+        pytest.param(
+            """
+            import aiohttp
+
+
+            class Client:
+                def __init__(self) -> None:
+                    self._session: aiohttp.ClientSession = aiohttp.ClientSession()
+
+                async def close(self) -> None:
+                    await self._session.close()
+            """,
+            id="self-attribute-closed-by-sibling-method",
+        ),
+    ],
+)
+def test_r3_annotated_assignment_with_cleanup_not_reported(code):
+    """The cleanup checks apply to annotated assignments as they do to plain ones."""
+    assert _r3_findings(code) == []
+
+
+def test_r3_declaration_without_value_is_not_reported():
+    """``conn: Connection`` alone opens nothing; only the later assignment is reported."""
+    code = """
+    import sqlite3
+
+
+    def query(path: str) -> list:
+        conn: sqlite3.Connection
+        conn = sqlite3.connect(path)
+        return conn.execute("select 1").fetchall()
+    """
+    assert [(f.line, f.rule_id) for f in _r3_findings(code)] == [(7, "R3")]
+
+
 def test_r3_message_never_contains_assigned_to_none():
     """R3 messages must never contain the literal "'None'" as the assigned
     variable. Prior bug: ast.Attribute targets (e.g., self._conn) fell through
