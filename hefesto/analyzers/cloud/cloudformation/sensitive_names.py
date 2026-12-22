@@ -48,6 +48,17 @@ _NON_SECRET_PROPERTIES = frozenset(
 
 _TIME_UNITS = frozenset({"seconds", "minutes", "hours", "days"})
 
+# A marker that someone is meant to replace: <PASSWORD_UPDATE_ME>, <>,
+# "Bearer <<Enter your key>>", "ENTER YOUR TOKEN HERE", CHANGE_ME.
+_PLACEHOLDER_SPAN = re.compile(r"<[^<>]*>")
+_PLACEHOLDER_PHRASE = re.compile(
+    r"\benter\s+your\b|\byour[\s_-]*(?:password|passwd|secret|token|api[\s_-]*key|key)\b",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_WORDS = frozenset(
+    {"changeme", "updateme", "replaceme", "placeholder", "fixme", "todo", "redacted"}
+)
+
 _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
 
 # A trailing number does not change what a name is: SecretName2, SecretArn_1.
@@ -134,3 +145,15 @@ def _template_holds_secret(key: Any, value: str) -> bool:
 def _is_literal(value: str) -> bool:
     """A value written in the template, not a reference, a parameter or a setting."""
     return SecretDetector.is_hardcoded_value(value) and not is_reference_value(value)
+
+
+def is_placeholder(value: str) -> bool:
+    """True for a marker to replace (``<PASSWORD_UPDATE_ME>``, ``CHANGE_ME``), not a credential.
+
+    Only exact markers count: ``ChangeMe123!`` is a real (weak) password.
+    """
+    text = value.strip()
+    if _PLACEHOLDER_SPAN.search(text) or _PLACEHOLDER_PHRASE.search(text):
+        return True
+    compact = re.sub(r"[^a-z0-9]", "", text.lower())
+    return compact in _PLACEHOLDER_WORDS or re.fullmatch(r"x{3,}", compact) is not None

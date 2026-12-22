@@ -5,7 +5,13 @@ from hefesto.core.config_parse import load_json, load_yaml, yaml_installed
 from ..detectors import SecretDetector
 from ..finding_schema import CloudFinding, CloudLocation
 from ..visit import first_visit
-from .sensitive_names import is_hardcoded_secret, is_secret_default, is_secret_name
+from .inline_code import INLINE_CODE_KEYS, inline_code_secrets, inline_code_text
+from .sensitive_names import (
+    is_hardcoded_secret,
+    is_placeholder,
+    is_secret_default,
+    is_secret_name,
+)
 
 
 class CloudFormationAnalyzer:
@@ -49,7 +55,21 @@ class CloudFormationAnalyzer:
                 # Check for sensitive defaults
                 default_val = config.get("Default")
                 if default_val and isinstance(default_val, str):
-                    if is_secret_default(param_name, default_val):
+                    if is_secret_default(param_name, default_val) and is_placeholder(default_val):
+                        findings.append(
+                            CloudFinding(
+                                format="cloudformation",
+                                rule_id="CFN_S001",
+                                severity="MEDIUM",
+                                evidence=(
+                                    f"Parameter '{param_name}' has a placeholder default value."
+                                ),
+                                location=CloudLocation(path=file_path),
+                                confidence="HIGH",
+                                remediation="Replace the placeholder or remove the default value.",
+                            )
+                        )
+                    elif is_secret_default(param_name, default_val):
                         findings.append(
                             CloudFinding(
                                 format="cloudformation",
@@ -122,6 +142,8 @@ class CloudFormationAnalyzer:
         if isinstance(data, dict):
             for key, value in data.items():
                 new_path = f"{current_path}.{key}"
+                if key in INLINE_CODE_KEYS:
+                    self._check_inline_code(value, new_path, file_path, findings)
                 if isinstance(value, str):
                     self._check_resource_value(key, value, new_path, file_path, findings)
                 else:
@@ -134,11 +156,55 @@ class CloudFormationAnalyzer:
                 )
 
     @staticmethod
+    def _check_inline_code(
+        value: Any, new_path: str, file_path: str, findings: List[CloudFinding]
+    ) -> None:
+        """A secret assigned in Lambda inline code (``Code.ZipFile``, SAM ``InlineCode``)."""
+        code = inline_code_text(value)
+        if code is None:
+            return
+        for line_no, kind in inline_code_secrets(code):
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="HIGH",
+                    evidence=f"Hardcoded {kind} in inline code at '{new_path}', line {line_no}.",
+                    location=CloudLocation(path=file_path),
+                    confidence="MEDIUM",
+                    remediation=(
+                        "Read the secret at runtime from Secrets Manager or SSM Parameter "
+                        "Store, or pass it in an environment variable from a NoEcho parameter."
+                    ),
+                )
+            )
+
+    @staticmethod
     def _check_resource_value(
         key: Any, value: str, new_path: str, file_path: str, findings: List[CloudFinding]
     ) -> None:
         """Secret checks for one string property of a resource."""
-        if is_hardcoded_secret(key, value):
+        if is_hardcoded_secret(key, value) and is_placeholder(value):
+            # Deployed as the password if nobody replaces it, so still reported,
+            # but a marker is not a leaked credential: it does not block a gate.
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="MEDIUM",
+                    evidence=(
+                        f"Resource property '{new_path}' has a placeholder credential; "
+                        "replace it before deploying."
+                    ),
+                    location=CloudLocation(path=file_path),
+                    confidence="HIGH",
+                    remediation=(
+                        "Replace the placeholder with a dynamic reference "
+                        "({{resolve:secretsmanager:...}}) or a Ref to a NoEcho parameter."
+                    ),
+                )
+            )
+        elif is_hardcoded_secret(key, value):
             findings.append(
                 CloudFinding(
                     format="cloudformation",
