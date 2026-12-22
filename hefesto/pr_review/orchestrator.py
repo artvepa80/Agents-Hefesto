@@ -318,6 +318,7 @@ def _build_default_engine() -> AnalyzerEngine:
         InstallArtifactParityAnalyzer,
         PackagingParityAnalyzer,
     )
+    from hefesto.analyzers.skill_security import SkillSecurityAnalyzer
     from hefesto.security.packs.resource_safety_v1 import ResourceSafetyAnalyzer
 
     engine = AnalyzerEngine(severity_threshold="LOW", verbose=False)
@@ -333,6 +334,7 @@ def _build_default_engine() -> AnalyzerEngine:
     engine.register_project_analyzer(PackagingParityAnalyzer())
     engine.register_project_analyzer(InstallArtifactParityAnalyzer())
     engine.register_project_analyzer(CiParityAnalyzer())
+    engine.register_project_analyzer(SkillSecurityAnalyzer())
     return engine
 
 
