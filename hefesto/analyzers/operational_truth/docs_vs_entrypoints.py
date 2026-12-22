@@ -111,7 +111,7 @@ class DocsVsEntrypointsAnalyzer:
                     if text.strip().startswith("[project.scripts]"):
                         line = idx
                         break
-        except Exception:
+        except (OSError, UnicodeDecodeError):
             pass
 
         return scripts, line
