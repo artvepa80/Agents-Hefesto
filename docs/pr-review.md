@@ -12,6 +12,18 @@ JSON findings with stable dedup keys, ready to post as inline review comments.
    files (`--strict`).
 4. Emits JSON; `--post` posts the findings through `gh` (not idempotent; use
    the deduped workflow template for repeated runs).
+5. With a `critical_tests` section in `.hefesto.yaml` at the base commit,
+   checks the mapped tests and the policy (see [Critical tests](#critical-tests)).
+
+## Critical tests
+
+When `.hefesto.yaml` at the base commit has a `critical_tests` section, the
+output also has a `critical_tests` key, and the run exits 1 (after printing the
+JSON) when a test of a `block` entry is deleted, skipped or emptied, or the
+pull request weakens the policy for one. The policy is read from the base
+commit, never from the head. `--critical-tests-advisory` reports the same
+results without failing. Without the section the output is unchanged. Details,
+the JSON fields and the rules: [`critical-tests.md`](critical-tests.md#in-hefesto-pr-review).
 
 ## Finding fields
 

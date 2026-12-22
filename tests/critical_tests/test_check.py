@@ -88,6 +88,31 @@ def test_unparseable_head_is_an_error_not_a_crash(repo: Path) -> None:
     assert result.findings == []
     assert len(result.errors) == 1
     assert result.errors[0].startswith("tests/test_auth.py:")
+    (failure,) = result.parse_failures
+    assert (failure.base_path, failure.head_path, failure.side) == (
+        "tests/test_auth.py",
+        "tests/test_auth.py",
+        "head",
+    )
+    assert failure.entry_ids == ("authz",)
+    assert "cannot parse head source" in failure.message
+
+
+def test_undecodable_head_is_a_parse_failure_not_a_crash(repo: Path) -> None:
+    (repo / "tests" / "test_auth.py").write_bytes(b"def test_a():\n    assert 'caf\xe9'\n")
+    _commit(repo, "latin-1 bytes without a coding line")
+    result = check_critical_tests(repo, POLICY, "main~1", "HEAD")
+    assert result.findings == []
+    assert [f.side for f in result.parse_failures] == ["head"]
+
+
+def test_coding_line_is_honored(repo: Path) -> None:
+    source = "# -*- coding: latin-1 -*-\ndef test_a():\n    pass\n"
+    (repo / "tests" / "test_auth.py").write_bytes(source.encode("latin-1") + b"# caf\xe9\n")
+    _commit(repo, "latin-1 with a coding line")
+    result = check_critical_tests(repo, POLICY, "main~1", "HEAD")
+    assert result.parse_failures == []
+    assert [f.rule_id for f in result.findings] == ["CT_TRIVIALIZED"]
 
 
 def test_base_is_the_merge_base(repo: Path) -> None:
