@@ -273,7 +273,9 @@ def test_sarif_lists_the_rules(tmp_path: Path) -> None:
 
 
 def test_gate_fails_on_the_bundled_loader(tmp_path: Path) -> None:
-    root = _wave2(tmp_path)
+    # A Python file keeps the run from analyzing zero files when the JavaScript
+    # grammar is not installed (no ``[multilang]``), which fails any gate.
+    root = _tree(_wave2(tmp_path), {"app.py": "def ok():\n    return 1\n"})
     off = _run(root, "--fail-on", "critical")
     on = _run(root, "--fail-on", "critical", "--experimental", "skill-security")
     assert off.exit_code == 0
