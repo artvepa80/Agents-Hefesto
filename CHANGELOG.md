@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — CloudFormation `CFN_S001`: secrets assigned in Lambda inline code
+
+- **Inline code is read.** A password or key assigned in the inline source of a Lambda function (`Code.ZipFile` of `AWS::Lambda::Function`, `InlineCode` of `AWS::Serverless::Function`, as a string, `Fn::Sub` or `Fn::Join`) was not reported: the property checks see only the name `ZipFile`. A template with short-form tags used to get a HIGH from the YAML line scan, only because it did not parse; since local tags parse, it got nothing. Such an assignment is now a HIGH `CFN_S001` with the line inside the code. Only the high-precision patterns are used (a password literal of 8 or more characters, an API or secret key of 16 or more, `aws_secret_access_key`); a `${...}` reference or a placeholder is not reported. A critical secret pattern (an AWS access key ID, a private key, ...) in inline code was already CRITICAL and is unchanged.
+
 ### Changed — CloudFormation `CFN_S001`: a placeholder credential is MEDIUM
 
 - **Placeholders are not leaked credentials.** A secret property or parameter default whose value is a marker to replace (`<PASSWORD_UPDATE_ME>`, `<>`, `"Bearer <<Enter your key>>"`, `ENTER YOUR TOKEN HERE`, `CHANGE_ME`, `YOUR_PASSWORD`, `xxxx`) was a CRITICAL (property) or HIGH (parameter default) `CFN_S001`, so it failed a `--fail-on HIGH` or `--fail-on CRITICAL` gate like a real password. It is now a MEDIUM `CFN_S001` that says the value is a placeholder to replace before deploying: CloudFormation deploys the marker itself as the password if nobody replaces it, so it is still reported. Only exact markers count: `ChangeMe123!` is a real password and stays CRITICAL, and a critical secret pattern (an AWS access key ID, a private key, ...) is CRITICAL whatever surrounds it. Upgrade note: a gate at HIGH or CRITICAL no longer fails on a placeholder credential alone.
