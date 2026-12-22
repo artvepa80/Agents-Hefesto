@@ -407,8 +407,7 @@ def test_values_that_are_not_placeholders(value):
 def _placeholder(path):
     return (
         "MEDIUM",
-        f"Resource property '{path}' has a placeholder credential; "
-        "replace it before deploying.",
+        f"Resource property '{path}' has a placeholder credential; replace it before deploying.",
     )
 
 
