@@ -1,3 +1,4 @@
+import logging
 from typing import Any, Dict, List, Optional
 
 try:
@@ -6,6 +7,8 @@ try:
 except ImportError:
     boto3 = None
     ClientError = None  # type: ignore
+
+logger = logging.getLogger(__name__)
 
 
 class AwsClient:
@@ -50,10 +53,9 @@ class AwsClient:
                 return list(ec2.describe_security_groups(Filters=filters).get("SecurityGroups", []))
             else:
                 return []
-        except ClientError:
-            # TODO: In production, integrate with hefesto.core.logger
-            # logging.getLogger(__name__).warning("AWS ClientError: %s", e)
+        except ClientError as exc:
+            logger.warning("AWS error fetching security groups: %s", exc)
             return []
-        except Exception:
-            # logging.getLogger(__name__).error("Unexpected error fetching SGs")
+        except Exception as exc:
+            logger.warning("Unexpected error fetching security groups: %s", exc)
             return []
