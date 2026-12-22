@@ -5,6 +5,7 @@ from hefesto.core.config_parse import load_json, load_yaml, yaml_installed
 from ..detectors import SecretDetector
 from ..finding_schema import CloudFinding, CloudLocation
 from ..visit import first_visit
+from .inline_code import INLINE_CODE_KEYS, inline_code_secrets, inline_code_text
 from .sensitive_names import (
     is_hardcoded_secret,
     is_placeholder,
@@ -141,6 +142,8 @@ class CloudFormationAnalyzer:
         if isinstance(data, dict):
             for key, value in data.items():
                 new_path = f"{current_path}.{key}"
+                if key in INLINE_CODE_KEYS:
+                    self._check_inline_code(value, new_path, file_path, findings)
                 if isinstance(value, str):
                     self._check_resource_value(key, value, new_path, file_path, findings)
                 else:
@@ -151,6 +154,30 @@ class CloudFormationAnalyzer:
                 self._scan_resource_recursive(
                     item, file_path, findings, f"{current_path}[{i}]", seen
                 )
+
+    @staticmethod
+    def _check_inline_code(
+        value: Any, new_path: str, file_path: str, findings: List[CloudFinding]
+    ) -> None:
+        """A secret assigned in Lambda inline code (``Code.ZipFile``, SAM ``InlineCode``)."""
+        code = inline_code_text(value)
+        if code is None:
+            return
+        for line_no, kind in inline_code_secrets(code):
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="HIGH",
+                    evidence=f"Hardcoded {kind} in inline code at '{new_path}', line {line_no}.",
+                    location=CloudLocation(path=file_path),
+                    confidence="MEDIUM",
+                    remediation=(
+                        "Read the secret at runtime from Secrets Manager or SSM Parameter "
+                        "Store, or pass it in an environment variable from a NoEcho parameter."
+                    ),
+                )
+            )
 
     @staticmethod
     def _check_resource_value(
