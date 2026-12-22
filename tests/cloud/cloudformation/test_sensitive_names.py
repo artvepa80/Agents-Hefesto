@@ -444,7 +444,7 @@ def test_a_critical_pattern_next_to_a_placeholder_is_still_critical():
             "Fn": {
                 "Type": "AWS::Lambda::Function",
                 "Properties": {
-                    "Environment": {"Variables": {"API_TOKEN": "<AKIAIOSFODNN7EXAMPLE>"}}
+                    "Environment": {"Variables": {"API_TOKEN": "<AKIAIOSFODNN7EXAMPLE>"}},
                 },
             }
         }
