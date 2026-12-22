@@ -24,6 +24,10 @@ def handle_request(key, value):
     cache[key] = value  # grows forever in a web server
 ```
 
+An annotated assignment counts the same way (`cache: dict[str, str] = {}`).
+A bare declaration (`cache: dict[str, str]`), class attributes and function
+locals are not module-level mutables.
+
 **Fix**: Move mutable into function scope, use `lru_cache(maxsize=N)`,
 or add periodic cleanup.
 
@@ -61,6 +65,8 @@ def get_user(user_id):
 
 **What**: `Session()`, `connect()`, `create_engine()`, etc. assigned
 inside a function without a context manager (`with`) or explicit `.close()`.
+The assignment can be plain or annotated
+(`session: requests.Session = requests.Session()`).
 
 **Trigger pattern**:
 ```python

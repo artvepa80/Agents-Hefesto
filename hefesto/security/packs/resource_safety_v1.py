@@ -25,7 +25,7 @@ Copyright 2025 Narapa LLC, Miami, Florida
 
 import ast
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Union
 
 from hefesto.core.analysis_models import (
     AnalysisIssue,
@@ -99,8 +99,9 @@ class ResourceSafetyAnalyzer:
         # Collect module-level mutable names
         module_mutables: Dict[str, int] = {}  # name -> line
         for node in ast.iter_child_nodes(py_tree):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
                     if isinstance(target, ast.Name) and isinstance(
                         node.value, (ast.Dict, ast.List, ast.Set, ast.Call)
                     ):
@@ -268,7 +269,7 @@ class ResourceSafetyAnalyzer:
                 continue
 
             for child in ast.walk(node):
-                if not isinstance(child, ast.Assign):
+                if not isinstance(child, (ast.Assign, ast.AnnAssign)):
                     continue
                 if not isinstance(child.value, ast.Call):
                     continue
@@ -277,7 +278,7 @@ class ResourceSafetyAnalyzer:
                 if call_name not in _SESSION_CONSTRUCTORS:
                     continue
 
-                target = child.targets[0] if child.targets else None
+                target = self._assigned_target(child)
                 var_name, attr_name = self._extract_target_names(target)
 
                 # Skip findings we cannot meaningfully describe.
@@ -316,6 +317,13 @@ class ResourceSafetyAnalyzer:
                     )
                 )
         return issues
+
+    @staticmethod
+    def _assigned_target(node: Union[ast.Assign, ast.AnnAssign]) -> Optional[ast.expr]:
+        """Return the target of ``x: T = ...``, or the first target of ``x = ...``."""
+        if isinstance(node, ast.AnnAssign):
+            return node.target
+        return node.targets[0] if node.targets else None
 
     @staticmethod
     def _extract_target_names(
