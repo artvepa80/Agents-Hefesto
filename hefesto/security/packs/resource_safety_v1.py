@@ -99,8 +99,9 @@ class ResourceSafetyAnalyzer:
         # Collect module-level mutable names
         module_mutables: Dict[str, int] = {}  # name -> line
         for node in ast.iter_child_nodes(py_tree):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
                     if isinstance(target, ast.Name) and isinstance(
                         node.value, (ast.Dict, ast.List, ast.Set, ast.Call)
                     ):

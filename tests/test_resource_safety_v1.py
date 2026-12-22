@@ -1,6 +1,9 @@
 """Tests for Resource Safety Pack v1 (EPIC 4 — Reliability Drift Gates)."""
 
+import textwrap
 from pathlib import Path
+
+import pytest
 
 from hefesto.core.analysis_models import AnalysisIssueSeverity, AnalysisIssueType
 from hefesto.security.packs.resource_safety_v1 import ResourceSafetyAnalyzer
@@ -27,6 +30,107 @@ def test_r1_unbounded_global_detected():
     assert all(i.severity == AnalysisIssueSeverity.MEDIUM for i in r1)
     assert all(i.rule_id == "R1" for i in r1)
     assert all(i.engine == "internal:resource_safety_v1" for i in r1)
+
+
+def _r1_findings(code: str):
+    """Run the pack on inline module source and return only its R1 findings."""
+    issues = ResourceSafetyAnalyzer().analyze(None, "mod.py", textwrap.dedent(code))
+    return [i for i in issues if i.issue_type == AnalysisIssueType.RELIABILITY_UNBOUNDED_GLOBAL]
+
+
+_MUTATED_IN_FUNCTION = """
+
+def remember(item: str) -> None:
+    {mutation}
+"""
+
+
+@pytest.mark.parametrize(
+    "annotated, plain, mutation",
+    [
+        ("_STORE: list[str] = []", "_STORE = []", "_STORE.append(item)"),
+        ("_STORE: dict[str, int] = {}", "_STORE = {}", "_STORE[item] = 1"),
+        ("_STORE: set[str] = set()", "_STORE = set()", "_STORE.add(item)"),
+        ('_STORE: set[str] = {"seed"}', '_STORE = {"seed"}', "_STORE.add(item)"),
+    ],
+    ids=["list", "dict", "set-call", "set-literal"],
+)
+def test_r1_annotated_module_mutable_reported_like_plain_assignment(annotated, plain, mutation):
+    """``_STORE: list[str] = []`` binds the same module-level mutable as ``_STORE = []``.
+
+    mypy rejects the unannotated empty literal at module level (``var-annotated``),
+    so typed code uses the annotated form: R1 must report it with the same finding.
+    """
+    body = _MUTATED_IN_FUNCTION.format(mutation=mutation)
+    plain_r1 = _r1_findings(plain + body)
+    annotated_r1 = _r1_findings(annotated + body)
+
+    assert len(plain_r1) == 1
+    assert len(annotated_r1) == 1
+    finding = annotated_r1[0]
+    assert finding.line == 1
+    assert finding.rule_id == "R1"
+    assert finding.severity == AnalysisIssueSeverity.MEDIUM
+    assert finding.metadata == {"variable": "_STORE"}
+    assert finding.to_dict() == plain_r1[0].to_dict()
+
+
+def test_r1_annotation_without_value_is_not_a_module_mutable():
+    """A bare declaration (``_STORE: list[str]``) binds nothing, so it alone is no finding."""
+    code = "_STORE: list[str]" + _MUTATED_IN_FUNCTION.format(mutation="_STORE.append(item)")
+    assert _r1_findings(code) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            """
+            class Settings:
+                tags: list[str] = []
+
+
+            def add_tag(tags: list[str], tag: str) -> None:
+                tags.append(tag)
+            """,
+            id="class-level-annotated",
+        ),
+        pytest.param(
+            """
+            class Settings:
+                tags = []
+
+
+            def add_tag(tags: list[str], tag: str) -> None:
+                tags.append(tag)
+            """,
+            id="class-level-plain",
+        ),
+        pytest.param(
+            """
+            def collect(items: list[str]) -> list[str]:
+                seen: list[str] = []
+                for item in items:
+                    seen.append(item)
+                return seen
+            """,
+            id="function-level-annotated",
+        ),
+        pytest.param(
+            """
+            def collect(items: list[str]) -> list[str]:
+                seen = []
+                for item in items:
+                    seen.append(item)
+                return seen
+            """,
+            id="function-level-plain",
+        ),
+    ],
+)
+def test_r1_ignores_assignments_outside_module_scope(code):
+    """Class-level and function-level names are not module mutables, annotated or not."""
+    assert _r1_findings(code) == []
 
 
 # ── R2: Unbounded Cache ──────────────────────────────────────────────

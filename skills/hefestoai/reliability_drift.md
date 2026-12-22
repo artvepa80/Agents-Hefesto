@@ -24,6 +24,10 @@ def handle_request(key, value):
     cache[key] = value  # grows forever in a web server
 ```
 
+An annotated assignment counts the same way (`cache: dict[str, str] = {}`).
+A bare declaration (`cache: dict[str, str]`), class attributes and function
+locals are not module-level mutables.
+
 **Fix**: Move mutable into function scope, use `lru_cache(maxsize=N)`,
 or add periodic cleanup.
 
