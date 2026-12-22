@@ -224,3 +224,29 @@ def test_pr_review_ignores_inherited_git_dir(tmp_path: Path, monkeypatch) -> Non
     payload = json.loads(result.output)
     assert payload["base_sha"] == base and payload["head_sha"] == head
     assert payload["changed_files"] == ["app.py"]
+
+
+def test_pr_review_reads_a_diff_that_is_not_utf8(tmp_path: Path) -> None:
+    """Regression: a changed line with Latin-1 bytes (a legacy COBOL or
+    Python source, say) made the review stop with UnicodeDecodeError."""
+    base, _ = _tiny_repo(tmp_path)
+    (tmp_path / "app.py").write_bytes(
+        b"# -*- coding: latin-1 -*-\n# caf\xe9\ndef ok():\n    return 1\n"
+    )
+    _git(["add", "app.py"], tmp_path)
+    _git(["commit", "-q", "-m", "latin-1 comment"], tmp_path)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(tmp_path), capture_output=True, text=True, check=True
+    ).stdout.strip()
+    try:
+        runner = CliRunner(mix_stderr=False)  # type: ignore[call-arg]  # click < 8.2
+    except TypeError:
+        runner = CliRunner()  # click >= 8.2 keeps stdout and stderr apart
+    result = runner.invoke(
+        cli,
+        ["pr-review", "--project-root", str(tmp_path), "--base", base, "--head", head],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["changed_files"] == ["app.py"]
+    assert "not valid UTF-8" in result.stderr  # the analyzer's own fallback notice

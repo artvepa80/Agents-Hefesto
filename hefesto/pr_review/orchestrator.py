@@ -102,11 +102,14 @@ def _git_env() -> Dict[str, str]:
 
 
 def _run_git(args: List[str], cwd: Path) -> str:
+    # A diff can hold bytes that are not UTF-8 (a Latin-1 source file): they
+    # are replaced, which keeps every line, instead of stopping the review.
     result = subprocess.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         env=_git_env(),
     )

@@ -6,7 +6,8 @@ JSON findings with stable dedup keys, ready to post as inline review comments.
 ## How it runs
 
 1. Parses `git diff` between base and head (`--base`; auto-detects
-   `origin/main` or `GITHUB_BASE_REF`).
+   `origin/main` or `GITHUB_BASE_REF`). Bytes in the diff that are not UTF-8
+   are replaced, so a Latin-1 source file does not stop the review.
 2. Runs the full analyzer suite on the touched files.
 3. Keeps findings on changed lines (default) or all findings in the touched
    files (`--strict`).
