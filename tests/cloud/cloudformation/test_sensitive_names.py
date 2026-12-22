@@ -407,8 +407,7 @@ def test_values_that_are_not_placeholders(value):
 def _placeholder(path):
     return (
         "MEDIUM",
-        f"Resource property '{path}' has a placeholder credential; "
-        "replace it before deploying.",
+        f"Resource property '{path}' has a placeholder credential; replace it before deploying.",
     )
 
 
@@ -444,7 +443,7 @@ def test_a_critical_pattern_next_to_a_placeholder_is_still_critical():
             "Fn": {
                 "Type": "AWS::Lambda::Function",
                 "Properties": {
-                    "Environment": {"Variables": {"API_TOKEN": "<AKIAIOSFODNN7EXAMPLE>"}}
+                    "Environment": {"Variables": {"API_TOKEN": "<AKIAIOSFODNN7EXAMPLE>"}},
                 },
             }
         }
