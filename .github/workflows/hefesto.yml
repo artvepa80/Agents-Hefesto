@@ -7,7 +7,8 @@
 # is dogfood.yml.
 #
 # Paths excluded from the scan live in .hefesto.yaml. This scan also leaves
-# out tests/ (step "Leave tests/ out of code scanning" below).
+# out tests/ and the Python tools in scripts/ (step "Leave tests/ and the
+# scripts/ tools out of code scanning" below).
 
 name: Hefesto
 
@@ -41,13 +42,26 @@ jobs:
       # changed-file gate still analyze tests/ (except tests/fixtures/).
       # Patterns are whole path components: tests/ matches a directory named
       # tests at any depth; hefesto/ has none.
-      - name: Leave tests/ out of code scanning
+      #
+      # The Python files at the top of scripts/ are maintainer tools (release
+      # gate, corpus baselines, README and capability checks). The Action
+      # never runs them and the package does not include them (MANIFEST.in),
+      # so their findings are not findings in shipped code either. Each one
+      # is excluded by its own path, not scripts/ as a whole: the shell
+      # scripts there stay in the scan, because action.yml runs
+      # scripts/action_install.sh and scripts/action_entrypoint.sh in every
+      # workflow that uses the Action. A new Python tool there is left out
+      # without a change here; a new shell script is scanned.
+      - name: Leave tests/ and the scripts/ tools out of code scanning
         run: |
           tail -n 1 .hefesto.yaml | grep -q '^  - ' || {
             echo "::error::.hefesto.yaml must end with its exclude list"
             exit 1
           }
           printf '  - tests/\n' >> .hefesto.yaml
+          for tool in scripts/*.py; do
+            if [ -f "$tool" ]; then printf '  - %s\n' "$tool" >> .hefesto.yaml; fi
+          done
           cat .hefesto.yaml
 
       - name: HefestoAI full scan
