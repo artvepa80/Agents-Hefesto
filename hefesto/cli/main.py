@@ -870,10 +870,15 @@ def pr_review(
     _echo_critical_tests(result.critical_tests)
     if not post:
         click.echo(json.dumps(result.to_dict(), indent=2))
-        if _pr_review_gate_failed(result, fail_on_new_suppressions):
-            _exit(1)
+    elif not _post_pr_review(result, project_root, repo, pr):
+        _exit(1)
         return
+    if _pr_review_gate_failed(result, fail_on_new_suppressions):
+        _exit(1)
 
+
+def _post_pr_review(result, project_root, repo, pr):
+    """Post the findings through ``gh`` (``--post``); False when the run must exit 1."""
     from hefesto.pr_review.post import detect_repo_and_pr, post_findings
 
     if repo is None or pr is None:
@@ -887,16 +892,14 @@ def pr_review(
             "(or must be detectable via gh)",
             err=True,
         )
-        _exit(1)
-        return
+        return False
 
     if not result.head_sha:
         click.echo(
             "hefesto pr-review --post: could not resolve head SHA for commit_id",
             err=True,
         )
-        _exit(1)
-        return
+        return False
 
     counters = post_findings(
         repo=repo,
@@ -908,10 +911,7 @@ def pr_review(
         f"Posted {counters['posted']} comment(s) "
         f"({counters['failed']} failed, {counters['skipped_no_hunk']} skipped)"
     )
-    if counters["failed"] > 0:
-        _exit(1)
-    if _pr_review_gate_failed(result, fail_on_new_suppressions):
-        _exit(1)
+    return counters["failed"] == 0
 
 
 def _pr_review_gate_failed(result, fail_on_new_suppressions):
