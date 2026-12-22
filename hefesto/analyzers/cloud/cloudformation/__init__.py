@@ -169,9 +169,7 @@ class CloudFormationAnalyzer:
                     format="cloudformation",
                     rule_id="CFN_S001",
                     severity="HIGH",
-                    evidence=(
-                        f"Hardcoded {kind} in inline code at '{new_path}', line {line_no}."
-                    ),
+                    evidence=f"Hardcoded {kind} in inline code at '{new_path}', line {line_no}.",
                     location=CloudLocation(path=file_path),
                     confidence="MEDIUM",
                     remediation=(
