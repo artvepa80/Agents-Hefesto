@@ -250,3 +250,20 @@ def test_pr_review_reads_a_diff_that_is_not_utf8(tmp_path: Path) -> None:
     payload = json.loads(result.stdout)
     assert payload["changed_files"] == ["app.py"]
     assert "not valid UTF-8" in result.stderr  # the analyzer's own fallback notice
+
+
+def test_pr_review_cli_reports_a_git_error_and_exits_1(tmp_path: Path) -> None:
+    """A ref git cannot resolve stops the run with the git error on stderr."""
+    _, head = _tiny_repo(tmp_path)
+    try:
+        runner = CliRunner(mix_stderr=False)  # type: ignore[call-arg]  # click < 8.2
+    except TypeError:
+        runner = CliRunner()  # click >= 8.2 keeps stdout and stderr apart
+    result = runner.invoke(
+        cli,
+        ["pr-review", "--project-root", str(tmp_path), "--base", "no-such-ref", "--head", head],
+    )
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.startswith("hefesto pr-review: git ")
+    assert "no-such-ref" in result.stderr

@@ -849,20 +849,9 @@ def pr_review(
         hefesto pr-review --post --pr 42 --repo owner/name # convenience post
     """
     import json
-    from pathlib import Path
 
-    from hefesto.pr_review.orchestrator import run_pr_review
-
-    try:
-        result = run_pr_review(
-            Path(project_root),
-            base=base,
-            head=head,
-            strict=strict,
-            critical_tests_advisory=critical_tests_advisory,
-        )
-    except RuntimeError as exc:
-        click.echo(f"hefesto pr-review: {exc}", err=True)
+    result = _run_pr_review(project_root, base, head, strict, critical_tests_advisory)
+    if result is None:
         _exit(1)
         return
 
@@ -875,6 +864,25 @@ def pr_review(
         return
     if _pr_review_gate_failed(result, fail_on_new_suppressions):
         _exit(1)
+
+
+def _run_pr_review(project_root, base, head, strict, critical_tests_advisory):
+    """Run the review; None, with git's error on stderr, when a git step fails."""
+    from pathlib import Path
+
+    from hefesto.pr_review.orchestrator import run_pr_review
+
+    try:
+        return run_pr_review(
+            Path(project_root),
+            base=base,
+            head=head,
+            strict=strict,
+            critical_tests_advisory=critical_tests_advisory,
+        )
+    except RuntimeError as exc:
+        click.echo(f"hefesto pr-review: {exc}", err=True)
+        return None
 
 
 def _post_pr_review(result, project_root, repo, pr):
