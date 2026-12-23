@@ -810,7 +810,25 @@ def check_test_contradictions(test_directory: str):
     is_flag=True,
     help="Exit 1 when the diff adds a `# hefesto: ignore[TYPE] reason` comment",
 )
-def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_suppressions):
+@click.option(
+    "--critical-tests-advisory",
+    is_flag=True,
+    help=(
+        "Report critical_tests results without failing the run, even when a"
+        " `block` entry is affected"
+    ),
+)
+def pr_review(
+    project_root,
+    base,
+    head,
+    strict,
+    post,
+    repo,
+    pr,
+    fail_on_new_suppressions,
+    critical_tests_advisory,
+):
     """Generate a Hefesto PR review for the current diff.
 
     Default output is JSON on stdout, suitable for piping into the
@@ -819,6 +837,11 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
     (convenience mode for small repos; use the workflow template in
     production so reruns don't duplicate comments).
 
+    With a `critical_tests` section in `.hefesto.yaml` (read from the base
+    commit), the JSON gains a `critical_tests` key and the run exits 1 when a
+    `block` entry's test is deleted, skipped or emptied, or the policy is
+    weakened; `--critical-tests-advisory` reports without failing.
+
     Examples:
         hefesto pr-review                                  # JSON to stdout
         hefesto pr-review --strict                         # file-level findings too
@@ -826,29 +849,44 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
         hefesto pr-review --post --pr 42 --repo owner/name # convenience post
     """
     import json
+
+    result = _run_pr_review(project_root, base, head, strict, critical_tests_advisory)
+    if result is None:
+        _exit(1)
+        return
+
+    _echo_new_suppressions(result.new_suppressions)
+    _echo_critical_tests(result.critical_tests)
+    if not post:
+        click.echo(json.dumps(result.to_dict(), indent=2))
+    elif not _post_pr_review(result, project_root, repo, pr):
+        _exit(1)
+        return
+    if _pr_review_gate_failed(result, fail_on_new_suppressions):
+        _exit(1)
+
+
+def _run_pr_review(project_root, base, head, strict, critical_tests_advisory):
+    """Run the review; None, with git's error on stderr, when a git step fails."""
     from pathlib import Path
 
     from hefesto.pr_review.orchestrator import run_pr_review
 
     try:
-        result = run_pr_review(
+        return run_pr_review(
             Path(project_root),
             base=base,
             head=head,
             strict=strict,
+            critical_tests_advisory=critical_tests_advisory,
         )
     except RuntimeError as exc:
         click.echo(f"hefesto pr-review: {exc}", err=True)
-        _exit(1)
-        return
+        return None
 
-    _echo_new_suppressions(result.new_suppressions)
-    if not post:
-        click.echo(json.dumps(result.to_dict(), indent=2))
-        if fail_on_new_suppressions and result.new_suppressions:
-            _exit(1)
-        return
 
+def _post_pr_review(result, project_root, repo, pr):
+    """Post the findings through ``gh`` (``--post``); False when the run must exit 1."""
     from hefesto.pr_review.post import detect_repo_and_pr, post_findings
 
     if repo is None or pr is None:
@@ -862,16 +900,14 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
             "(or must be detectable via gh)",
             err=True,
         )
-        _exit(1)
-        return
+        return False
 
     if not result.head_sha:
         click.echo(
             "hefesto pr-review --post: could not resolve head SHA for commit_id",
             err=True,
         )
-        _exit(1)
-        return
+        return False
 
     counters = post_findings(
         repo=repo,
@@ -883,10 +919,14 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
         f"Posted {counters['posted']} comment(s) "
         f"({counters['failed']} failed, {counters['skipped_no_hunk']} skipped)"
     )
-    if counters["failed"] > 0:
-        _exit(1)
+    return counters["failed"] == 0
+
+
+def _pr_review_gate_failed(result, fail_on_new_suppressions):
+    """True when new suppressions (with the flag) or the critical_tests guard fail the run."""
     if fail_on_new_suppressions and result.new_suppressions:
-        _exit(1)
+        return True
+    return result.critical_tests_block
 
 
 @cli.command()
@@ -1332,6 +1372,79 @@ def _echo_new_suppressions(new_suppressions):
         types = ", ".join(item.get("types") or [])
         problem = f" (malformed: {item['problem']})" if item.get("problem") else ""
         click.echo(f"  {item['file']}:{item['line']} [{types}] {item['reason']}{problem}", err=True)
+
+
+def _critical_tests_lines(section):
+    """One stderr line per critical_tests finding, policy change and error."""
+    lines = []
+    for item in section["findings"]:
+        tag = "BLOCK" if item["blocks"] else "warn"
+        entries = ", ".join(entry["id"] for entry in item["entries"])
+        lines.append(f"  {tag:<5} {item['nodeid']} {item['rule_id']} [{entries}]: {item['detail']}")
+    for item in section["policy_changes"]:
+        tag = (
+            "BLOCK"
+            if item["blocks"]
+            else ("info" if item["rule_id"].endswith("MIGRATED") else "warn")
+        )
+        entry = item["entry_id"] or "-"
+        lines.append(f"  {tag:<5} {item['rule_id']} {item['kind']} [{entry}]: {item['detail']}")
+    for item in section["errors"]:
+        tag = "BLOCK" if item["blocks"] else "error"
+        lines.append(f"  {tag:<5} {item['path'] or '-'} ({item['side']}): {item['message']}")
+    return lines
+
+
+_CRITICAL_TESTS_COUNTS = (
+    ("findings", "finding"),
+    ("policy_changes", "policy change"),
+    ("errors", "error"),
+)
+
+
+def _critical_tests_header(section):
+    if not section["enforced"]:
+        reason = section["notes"][0] if section["notes"] else "the base policy cannot be read"
+        return f"Critical tests: not enforced ({reason})"
+    parts = [
+        f"{len(section[key])} {word}" + ("" if len(section[key]) == 1 else "s")
+        for key, word in _CRITICAL_TESTS_COUNTS
+        if section[key]
+    ]
+    where = f"{section['policy_path']} at {section['policy_ref'][:12]}"
+    return f"Critical tests ({where}): {', '.join(parts) or 'no changes'}"
+
+
+def _critical_tests_footer(section):
+    if not section["blocking"]:
+        return None
+    if section["advisory"]:
+        return "Critical tests: would block; --critical-tests-advisory keeps the exit code"
+    return "Critical tests: blocking (exit 1)"
+
+
+def _one_line(text):
+    """``text`` with control characters escaped, so a value cannot start a log line.
+
+    A head config's error text reaches stderr; a raw newline there could start
+    a line that CI reads as a command (``::error::`` on GitHub Actions).
+    """
+    if text.isprintable():
+        return text
+    return "".join(
+        ch if ch.isprintable() else ch.encode("unicode_escape", "backslashreplace").decode("ascii")
+        for ch in text
+    )
+
+
+def _echo_critical_tests(section):
+    """Summarize the critical_tests guard on stderr (stdout stays JSON)."""
+    if section is None:
+        return
+    footer = _critical_tests_footer(section)
+    lines = [_critical_tests_header(section), *_critical_tests_lines(section)]
+    for line in lines + ([footer] if footer else []):
+        click.echo(_one_line(line), err=True)
 
 
 def _apply_line_suppressions(all_file_results, source_cache):

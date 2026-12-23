@@ -22,6 +22,11 @@ findings (operational truth, CI parity) are filtered to the set of
 touched files to avoid leaking findings anchored to files the PR does
 not modify.
 
+critical_tests: when a ``.hefesto.yaml`` at the base, the merge-base or the
+head has a ``critical_tests`` section, the result carries a
+``critical_tests`` key (``hefesto.critical_tests.review``); the policy at
+the base commit decides. Without the section the output is unchanged.
+
 Copyright (c) 2025 Narapa LLC, Miami, Florida
 """
 
@@ -36,6 +41,7 @@ from typing import Any, Dict, List, Optional
 
 from hefesto.core.analyzer_engine import AnalyzerEngine
 from hefesto.core.suppressions import apply_suppressions, new_suppressions_in_diff
+from hefesto.critical_tests.review import review_critical_tests
 from hefesto.pr_review.dedup import compute_dedup_key
 from hefesto.pr_review.diff import parse_unified_diff
 
@@ -55,9 +61,22 @@ class PrReviewResult:
     diagnostics: Dict[str, Any] = field(default_factory=dict)
     # Line suppression comments added by this diff (Python files only).
     new_suppressions: List[Dict[str, Any]] = field(default_factory=list)
+    # The critical_tests guard (``CriticalTestsReview.to_dict``). None, and
+    # left out of ``to_dict``, when no config at the base, the merge-base or
+    # the head has a critical_tests section.
+    critical_tests: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if data["critical_tests"] is None:
+            del data["critical_tests"]
+        return data
+
+    @property
+    def critical_tests_block(self) -> bool:
+        """True when the critical_tests guard fails this run (blocking, not advisory)."""
+        section = self.critical_tests
+        return bool(section and section["blocking"] and not section["advisory"])
 
 
 # ---------------------------------------------------------------- git helpers
@@ -83,11 +102,14 @@ def _git_env() -> Dict[str, str]:
 
 
 def _run_git(args: List[str], cwd: Path) -> str:
+    # A diff can hold bytes that are not UTF-8 (a Latin-1 source file): they
+    # are replaced, which keeps every line, instead of stopping the review.
     result = subprocess.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         env=_git_env(),
     )
@@ -150,12 +172,15 @@ def run_pr_review(
     head: Optional[str] = None,
     strict: bool = False,
     engine: Optional[AnalyzerEngine] = None,
+    critical_tests_advisory: bool = False,
 ) -> PrReviewResult:
     """Generate a PR review JSON for the diff between ``base`` and ``head``.
 
     ``project_root`` should be the top-level directory of the repo.
     ``engine`` is injectable for tests; when omitted the CLI
     instantiates the standard ``_setup_analyzer_engine``.
+    ``critical_tests_advisory`` is recorded in the critical_tests section; the
+    CLI then reports a blocking result without failing the run.
     """
     project_root = Path(project_root).resolve()
     if base is None or head is None:
@@ -198,6 +223,8 @@ def run_pr_review(
         strict,
     )
 
+    critical = review_critical_tests(project_root, base, head)
+
     return PrReviewResult(
         pr_review_version=PR_REVIEW_VERSION,
         base_sha=_resolve_sha(base, project_root),
@@ -213,6 +240,9 @@ def run_pr_review(
             "suppression_warnings": suppression_warnings,
         },
         new_suppressions=new_suppressions,
+        critical_tests=(
+            critical.to_dict(advisory=critical_tests_advisory) if critical is not None else None
+        ),
     )
 
 
