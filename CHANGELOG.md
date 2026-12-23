@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — Helm `HELM_I001`: the insecure-defaults check is split into small parts (no output change)
+
+- **Same findings.** `HelmAnalyzer._check_insecure_defaults` was one 131-line function with cyclomatic complexity 17 and nesting depth 5, reported by the project's own scan. The keys that are insecure when true are now one table, and the root-user and public LoadBalancer checks are small helpers. Rule, severity, confidence, evidence, remediation and order are unchanged; new tests pin them finding for finding.
+
 ### Added — `critical_tests` in `hefesto pr-review` (part 4 of 4, Refs #175)
 
 - **The guard runs on pull requests.** When `.hefesto.yaml` (or `.hefesto.yml`) at the base commit has a `critical_tests` section, `hefesto pr-review` compares every mapped test the pull request touches and adds a `critical_tests` key to its JSON: the policy it read (`policy_ref`, `policy_path`), one finding per test and rule (with every entry that lists the test, `blocks` and a stable `dedup_key`), the policy changes, errors and notes. When no config at the base, the merge-base or the head has the section, the output is unchanged, byte for byte.
