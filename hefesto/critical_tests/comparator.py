@@ -27,7 +27,7 @@ Copyright 2026 Narapa LLC, Miami, Florida
 import ast
 from collections import Counter
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from hefesto.core.safe_parse import safe_parse
 
@@ -48,6 +48,10 @@ _PLATFORM_NAMES = ("sys.platform", "os.name", "platform.system", "platform.machi
 
 class SourceParseError(ValueError):
     """A base or head source could not be parsed as Python."""
+
+    def __init__(self, message: str, side: str = "") -> None:
+        super().__init__(message)
+        self.side = side  # "base" or "head"
 
 
 @dataclass(frozen=True)
@@ -73,27 +77,50 @@ def _parse(source: str, side: str) -> ast.Module:
     result = safe_parse(source)
     if result.tree is None:
         exc = result.exception
-        raise SourceParseError(f"cannot parse {side} source: {exc}") from exc
+        raise SourceParseError(f"cannot parse {side} source: {exc}", side) from exc
     return result.tree
 
 
-def _last_def(scope: _Scope, name: str) -> Optional[ast.stmt]:
-    found: Optional[ast.stmt] = None
+def _defs_by_name(scope: _Scope) -> Dict[str, ast.stmt]:
+    """The last function or class definition of each name directly in ``scope``."""
+    defs: Dict[str, ast.stmt] = {}
     for node in scope.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node.name == name:
-                found = node
-    return found
+            defs[node.name] = node
+    return defs
 
 
-def _resolve(module: ast.Module, qualname: str) -> Optional[List[ast.stmt]]:
+class _ScopeIndex:
+    """Definitions and skip signals of each module or class body, built once.
+
+    ``compare_tests`` makes one per call: walking the whole module for each
+    mapped test made a file with many mapped tests quadratic (20,000 tests
+    took minutes).
+    """
+
+    def __init__(self) -> None:
+        self._defs: Dict[_Scope, Dict[str, ast.stmt]] = {}
+        self._signals: Dict[_Scope, Tuple[str, ...]] = {}
+
+    def last_def(self, scope: _Scope, name: str) -> Optional[ast.stmt]:
+        if scope not in self._defs:
+            self._defs[scope] = _defs_by_name(scope)
+        return self._defs[scope].get(name)
+
+    def signals(self, scope: _Scope) -> Tuple[str, ...]:
+        if scope not in self._signals:
+            self._signals[scope] = _scope_signals(scope)
+        return self._signals[scope]
+
+
+def _resolve(module: ast.Module, qualname: str, index: _ScopeIndex) -> Optional[List[ast.stmt]]:
     """Return [class, ..., function] for a qualname, or None."""
     chain: List[ast.stmt] = []
     scope: _Scope = module
     parts = qualname.split("::")
-    for index, part in enumerate(parts):
-        node = _last_def(scope, part)
-        last = index == len(parts) - 1
+    for position, part in enumerate(parts):
+        node = index.last_def(scope, part)
+        last = position == len(parts) - 1
         if node is None or (last != isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
             return None
         chain.append(node)
@@ -124,7 +151,7 @@ def _marks_in(value: ast.expr) -> List[ast.expr]:
     return [value]
 
 
-def _scope_signals(scope: _Scope) -> List[str]:
+def _scope_signals(scope: _Scope) -> Tuple[str, ...]:
     """Skip signals that apply to every test in a module or class body."""
     signals: List[str] = []
     if isinstance(scope, ast.ClassDef):
@@ -132,7 +159,7 @@ def _scope_signals(scope: _Scope) -> List[str]:
     for node in scope.body:
         if isinstance(node, ast.Assign):
             signals.extend(_assign_signals(node))
-    return signals
+    return tuple(signals)
 
 
 def _assign_signals(node: ast.Assign) -> List[str]:
@@ -165,11 +192,11 @@ def _function_signals(func: FunctionNode) -> List[str]:
     return signals
 
 
-def _skip_signals(module: ast.Module, chain: Sequence[ast.stmt]) -> Counter:
-    signals = _scope_signals(module)
+def _skip_signals(module: ast.Module, chain: Sequence[ast.stmt], index: _ScopeIndex) -> Counter:
+    signals = list(index.signals(module))
     for node in chain:
         if isinstance(node, ast.ClassDef):
-            signals.extend(_scope_signals(node))
+            signals.extend(index.signals(node))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             signals.extend(_function_signals(node))
     return Counter(signals)
@@ -305,17 +332,19 @@ def count_assertions(func: FunctionNode) -> int:
 # ---------------------------------------------------------------- compare
 
 
-def _compare_one(qualname: str, base: ast.Module, head: Optional[ast.Module]) -> List[TestChange]:
-    base_chain = _resolve(base, qualname)
+def _compare_one(
+    qualname: str, base: ast.Module, head: Optional[ast.Module], index: _ScopeIndex
+) -> List[TestChange]:
+    base_chain = _resolve(base, qualname, index)
     if base_chain is None:
         return []  # not in the base: nothing to protect yet
     if head is None:
         return [TestChange(DELETED, qualname, f"{qualname}: the file was deleted")]
-    head_chain = _resolve(head, qualname)
+    head_chain = _resolve(head, qualname, index)
     if head_chain is None:
         return [TestChange(DELETED, qualname, f"{qualname}: no definition in the head")]
 
-    changes = _skip_changes(qualname, base, base_chain, head, head_chain)
+    changes = _skip_changes(qualname, base, base_chain, head, head_chain, index)
     changes.extend(_assertion_changes(qualname, base_chain[-1], head_chain[-1]))
     return changes
 
@@ -326,8 +355,9 @@ def _skip_changes(
     base_chain: Sequence[ast.stmt],
     head: ast.Module,
     head_chain: Sequence[ast.stmt],
+    index: _ScopeIndex,
 ) -> List[TestChange]:
-    new_signals = _skip_signals(head, head_chain) - _skip_signals(base, base_chain)
+    new_signals = _skip_signals(head, head_chain, index) - _skip_signals(base, base_chain, index)
     if not new_signals:
         return []
     added = sorted(new_signals.elements())
@@ -380,9 +410,10 @@ def compare_tests(
     """Compare mapped tests between base and head (``None`` = file deleted)."""
     base = _parse(base_source, "base")
     head = _parse(head_source, "head") if head_source is not None else None
+    index = _ScopeIndex()
     changes: List[TestChange] = []
     for qualname in qualnames:
-        changes.extend(_compare_one(qualname, base, head))
+        changes.extend(_compare_one(qualname, base, head, index))
     return changes
 
 

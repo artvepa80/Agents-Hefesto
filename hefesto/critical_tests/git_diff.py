@@ -5,11 +5,16 @@ and returns one ``FileChange`` per path. A rename (``R###``) keeps both paths,
 so ``pair_test_files`` can hand the comparator the old path's base source and
 the new path's head source instead of reporting the test as deleted.
 
+Git output is read as UTF-8 with undecodable bytes kept as surrogates, so a
+file name or file that is not UTF-8 never makes a read crash.
+
 Copyright 2026 Narapa LLC, Miami, Florida
 """
 
+import io
 import os
 import subprocess
+import tokenize
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple, Union
@@ -52,11 +57,14 @@ def _git_env() -> Dict[str, str]:
 
 
 def _run_git(repo: PathLike, args: List[str]) -> "subprocess.CompletedProcess[str]":
+    # surrogateescape: a non-UTF-8 path decodes, and passed back to git as an
+    # argument it encodes to the same bytes.
     return subprocess.run(
         ["git", *args],
         cwd=str(repo),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="surrogateescape",
         check=False,
         env=_git_env(),
     )
@@ -69,6 +77,14 @@ def _git_output(repo: PathLike, args: List[str]) -> str:
             f"git {' '.join(args)} failed (rc={result.returncode}): {result.stderr.strip()}"
         )
     return result.stdout
+
+
+def resolve_commit(repo: PathLike, ref: str) -> str:
+    """The full SHA of the commit ``ref`` names (raises GitError)."""
+    sha = _git_output(repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
+    if not sha:
+        raise GitError(f"not a commit: {ref}")
+    return sha
 
 
 def merge_base(repo: PathLike, base_ref: str, head_ref: str = "HEAD") -> str:
@@ -125,12 +141,41 @@ def changed_files(repo: PathLike, base: str, head: str) -> List[FileChange]:
     return parse_name_status(_git_output(repo, args))
 
 
-def read_file_at(repo: PathLike, ref: str, path: str) -> Optional[str]:
-    """Contents of ``path`` at ``ref``, or None when it does not exist there."""
+def read_bytes_at(repo: PathLike, ref: str, path: str) -> Optional[bytes]:
+    """Raw contents of ``path`` at ``ref``, or None when it does not exist there."""
     spec = f"{ref}:{path}"
     if _run_git(repo, ["cat-file", "-e", spec]).returncode != 0:
         return None
-    return _git_output(repo, ["show", "--no-textconv", spec])
+    args = ["show", "--no-textconv", spec]
+    result = subprocess.run(
+        ["git", *args], cwd=str(repo), capture_output=True, check=False, env=_git_env()
+    )
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise GitError(f"git {' '.join(args)} failed (rc={result.returncode}): {stderr}")
+    return result.stdout
+
+
+def decode_python_source(data: bytes) -> str:
+    """Python source text: the encoding its coding line declares (PEP 263), else UTF-8.
+
+    Bytes that do not decode are kept as surrogates, so the parser reports the
+    file as unreadable instead of the read crashing.
+    """
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    except SyntaxError:
+        encoding = "utf-8"
+    try:
+        return data.decode(encoding)
+    except (LookupError, UnicodeDecodeError):
+        return data.decode("utf-8", errors="surrogateescape")
+
+
+def read_file_at(repo: PathLike, ref: str, path: str) -> Optional[str]:
+    """Contents of ``path`` at ``ref`` as Python source text, or None when absent."""
+    data = read_bytes_at(repo, ref, path)
+    return None if data is None else decode_python_source(data)
 
 
 def pair_test_files(
@@ -158,8 +203,11 @@ __all__ = [
     "FileChange",
     "GitError",
     "changed_files",
+    "decode_python_source",
     "merge_base",
     "pair_test_files",
     "parse_name_status",
+    "read_bytes_at",
     "read_file_at",
+    "resolve_commit",
 ]
