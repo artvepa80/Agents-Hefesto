@@ -192,8 +192,28 @@ def _not_analyzed_reason(entry: Dict[str, Any]) -> str:
         )
     if entry.get("reason") == "parse_error":
         return "the grammar could not parse any declaration in it"
+    skill = _skill_not_read_reason(entry)
+    if skill:
+        return skill
     what = "could not be read" if entry.get("reason") == "read_error" else "analyzer failed"
     return f"{what} ({entry.get('exception')})"
+
+
+def _skill_not_read_reason(entry: Dict[str, Any]) -> str:
+    """Reason text for a skill file that ``--experimental skill-security`` did not read."""
+    reason = entry.get("reason")
+    if reason == "skill_file_too_large":
+        return f"skill file over {entry.get('limit'):,} bytes, not read by skill-security"
+    if reason == "skill_file_limit":
+        return (
+            f"{entry.get('count')} skill file(s) past the limit of {entry.get('limit'):,}"
+            " per skill, not read by skill-security"
+        )
+    if reason == "skill_symlink":
+        return "symbolic link inside a skill, not followed by skill-security"
+    if reason == "skill_not_regular_file":
+        return "not a regular file, not read by skill-security"
+    return ""
 
 
 def _is_grammar_pack_error(exc: BaseException) -> bool:
@@ -336,6 +356,9 @@ class AnalyzerEngine:
         self._parser_failures: List[Dict[str, Any]] = []  # files skipped due to parser errors
         # Found files that could not be read or whose analyzer raised
         self._not_analyzed: List[Dict[str, Any]] = []
+        # ``--experimental skill-security``: what the skill rules read (meta.skill_security)
+        self._skill_coverage: List[Dict[str, Any]] = []
+        self._skill_security_ran = False
         # First grammar-load failure per language, kept for this engine (one
         # run) only, so an offline or hanging download is tried once per
         # grammar instead of once per file. Never persisted.
@@ -479,7 +502,7 @@ class AnalyzerEngine:
     @experimental.setter
     def experimental(self, names: Iterable[str]) -> None:
         self._experimental = frozenset(names)
-        for analyzer in self.analyzers:
+        for analyzer in [*self.analyzers, *self._project_analyzers]:
             self._apply_experimental(analyzer)
 
     def _apply_experimental(self, analyzer: Any) -> None:
@@ -489,6 +512,10 @@ class AnalyzerEngine:
             from hefesto.core.experimental import JS_SECURITY
 
             analyzer.js_rules = JS_SECURITY in self._experimental
+        if hasattr(analyzer, "skill_rules"):
+            from hefesto.core.experimental import SKILL_SECURITY
+
+            analyzer.skill_rules = SKILL_SECURITY in self._experimental
 
     def register_analyzer(self, analyzer):
         """Register an analyzer instance."""
@@ -503,6 +530,7 @@ class AnalyzerEngine:
         -> List[AnalysisIssue]``. Findings are folded into file results by
         their ``file_path`` attribute.
         """
+        self._apply_experimental(analyzer)
         self._project_analyzers.append(analyzer)
 
     def analyze_path(
@@ -568,7 +596,7 @@ class AnalyzerEngine:
 
         # Project-level analyzers (Phase 1a — Operational Truth)
         if self._project_analyzers:
-            project_issues = self._run_project_analyzers(path_obj)
+            project_issues = self._run_project_analyzers(path_obj, exclude_patterns)
             if project_issues:
                 self._fold_project_issues(file_results, project_issues)
                 all_issues.extend(project_issues)
@@ -978,21 +1006,36 @@ class AnalyzerEngine:
         self._decoded_with_fallback.append({"path": str(file_path), "encoding": FALLBACK_ENCODING})
         return code
 
-    def _run_project_analyzers(self, project_root: Path) -> List[AnalysisIssue]:
+    def _run_project_analyzers(
+        self, project_root: Path, exclude_patterns: Optional[List[str]] = None
+    ) -> List[AnalysisIssue]:
         """Run registered project-level analyzers once against the project root.
+
+        An analyzer with an ``exclude_patterns`` attribute gets the run's
+        explicit excludes. One with ``not_analyzed`` reports files it should
+        have read and did not (``meta.not_analyzed``); one with ``coverage``
+        reports what it read (``meta.skill_security``).
 
         Individual analyzer failures are logged and skipped — they must not
         break file-level analysis.
         """
         issues: List[AnalysisIssue] = []
+        not_analyzed_before = len(self._not_analyzed)
         for panalyzer in self._project_analyzers:
             name = type(panalyzer).__name__
+            if hasattr(panalyzer, "exclude_patterns"):
+                panalyzer.exclude_patterns = list(exclude_patterns or [])
             try:
                 result = panalyzer.analyze_project(project_root) or []
             except Exception as exc:
                 logger.debug("Project analyzer %s failed: %s", name, exc)
                 continue
             issues.extend(result)
+            self._not_analyzed.extend(getattr(panalyzer, "not_analyzed", None) or [])
+            if getattr(panalyzer, "skill_rules", False):
+                self._skill_coverage.extend(getattr(panalyzer, "coverage", None) or [])
+                self._skill_security_ran = True
+        self._emit_not_analyzed(not_analyzed_before)
         return self._filter_by_severity(issues)
 
     def _fold_project_issues(
@@ -1433,6 +1476,13 @@ class AnalyzerEngine:
         # Parser failures (silent skips of tree-sitter-dependent languages),
         # files not analyzed, files decoded with the fallback encoding
         meta.update(self._file_records())
+
+        # Agent skills read by --experimental skill-security (absent without the flag)
+        if self._skill_security_ran:
+            meta["skill_security"] = {
+                "skills": list(self._skill_coverage),
+                "complete": all(s.get("not_read", 0) == 0 for s in self._skill_coverage),
+            }
 
         # Vendored/minified JavaScript left out of the run (--include-vendored)
         if self._vendored_skipped:

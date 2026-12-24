@@ -482,9 +482,16 @@ def _default_root() -> Path:
 
 def _info_notes(report: AnalysisReport) -> List[str]:
     """Run-level notes that are not findings (``level: note``)."""
-    vendored = (getattr(report, "meta", None) or {}).get("vendored_skipped") or {}
-    if not vendored.get("count"):
-        return []
-    from hefesto.core.analyzer_engine import vendored_skip_message
+    meta = getattr(report, "meta", None) or {}
+    notes: List[str] = []
+    vendored = meta.get("vendored_skipped") or {}
+    if vendored.get("count"):
+        from hefesto.core.analyzer_engine import vendored_skip_message
 
-    return [vendored_skip_message(vendored["count"])]
+        notes.append(vendored_skip_message(vendored["count"]))
+    skills = meta.get("skill_security")
+    if skills is not None:
+        from hefesto.analyzers.skill_security import coverage_summary
+
+        notes.append(coverage_summary(skills))
+    return notes

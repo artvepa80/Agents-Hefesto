@@ -131,6 +131,11 @@ class TextReporter:
             lines.append(f"   {vendored_skip_message(vendored['count'])}")
         lines.extend(self._not_analyzed_lines(meta))
         lines.extend(self._fallback_lines(meta))
+        skills = (meta or {}).get("skill_security")
+        if skills is not None:
+            from hefesto.analyzers.skill_security import coverage_summary
+
+            lines.append(f"   {coverage_summary(skills)}")
         lines.append(f"   Issues found: {summary.total_issues}")
         suppressed = getattr(summary, "suppressed_issues", 0)
         if suppressed:
