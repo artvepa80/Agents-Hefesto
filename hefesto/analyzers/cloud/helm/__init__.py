@@ -1,5 +1,5 @@
 import os
-from typing import Any, List, Optional, Set
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from hefesto.core.config_parse import load_yaml, yaml_installed
 
@@ -118,8 +118,6 @@ class HelmAnalyzer:
         current_path: str = "",
         seen: Optional[Set[int]] = None,
     ):
-        from ..detectors_insecure_defaults import InsecureDefaultsDetector
-
         # Same rule as _scan_recursive: each mapping and list once, so an alias
         # is not walked again under every path that refers to it.
         if seen is None:
@@ -127,121 +125,76 @@ class HelmAnalyzer:
         if not first_visit(data, seen):
             return
         if isinstance(data, dict):
-            # 1. Host Namespaces
-            if data.get("hostPID") is True:
-                findings.append(
-                    CloudFinding(
-                        format="helm",
-                        rule_id="HELM_I001",
-                        severity="HIGH",
-                        evidence=f"hostPID: true found at '{current_path}.hostPID'",
-                        location=CloudLocation(path=file_path),
-                        confidence="HIGH",
-                        remediation="Set hostPID to false.",
-                    )
-                )
-            if data.get("hostIPC") is True:
-                findings.append(
-                    CloudFinding(
-                        format="helm",
-                        rule_id="HELM_I001",
-                        severity="HIGH",
-                        evidence=f"hostIPC: true found at '{current_path}.hostIPC'",
-                        location=CloudLocation(path=file_path),
-                        confidence="HIGH",
-                        remediation="Set hostIPC to false.",
-                    )
-                )
-            if data.get("hostNetwork") is True:
-                findings.append(
-                    CloudFinding(
-                        format="helm",
-                        rule_id="HELM_I001",
-                        severity="HIGH",
-                        evidence=f"hostNetwork: true found at '{current_path}.hostNetwork'",
-                        location=CloudLocation(path=file_path),
-                        confidence="HIGH",
-                        remediation="Set hostNetwork to false.",
-                    )
-                )
+            findings.extend(_insecure_defaults_here(data, file_path, current_path))
+        for path, value in _children(data, current_path):
+            self._check_insecure_defaults(value, file_path, findings, path, seen)
 
-            # 2. Security Context & Container Security
-            # Check keys regardless of nesting (PodSecurityContext or SecurityContext)
-            if data.get("privileged") is True:
-                findings.append(
-                    CloudFinding(
-                        format="helm",
-                        rule_id="HELM_I001",
-                        severity="CRITICAL",
-                        evidence=f"privileged: true found at '{current_path}.privileged'",
-                        location=CloudLocation(path=file_path),
-                        confidence="HIGH",
-                        remediation="Remove privileged flag.",
-                    )
-                )
 
-            if data.get("allowPrivilegeEscalation") is True:
-                findings.append(
-                    CloudFinding(
-                        format="helm",
-                        rule_id="HELM_I001",
-                        severity="MEDIUM",
-                        evidence=(
-                            f"allowPrivilegeEscalation: true found at "
-                            f"'{current_path}.allowPrivilegeEscalation'"
-                        ),
-                        location=CloudLocation(path=file_path),
-                        confidence="MEDIUM",
-                        remediation="Set allowPrivilegeEscalation to false.",
-                    )
-                )
+def _children(data: Any, current_path: str) -> List[Tuple[str, Any]]:
+    """(path, value) of each item of a mapping or list; nothing for a scalar."""
+    if isinstance(data, dict):
+        return [(f"{current_path}.{key}", value) for key, value in data.items()]
+    if isinstance(data, list):
+        return [(f"{current_path}[{i}]", item) for i, item in enumerate(data)]
+    return []
 
-            run_as_user = data.get("runAsUser")
-            if isinstance(run_as_user, int) and run_as_user == 0:
-                findings.append(
-                    CloudFinding(
-                        format="helm",
-                        rule_id="HELM_I001",
-                        severity="HIGH",
-                        evidence=f"runAsUser: 0 (root) found at '{current_path}.runAsUser'",
-                        location=CloudLocation(path=file_path),
-                        confidence="HIGH",
-                        remediation="Run as non-root user.",
-                    )
-                )
 
-            # 3. LoadBalancer Source Ranges
-            # ... (Resource checking - Service)
-            svc_type = data.get("type")
-            if svc_type == "LoadBalancer":
-                # Check directly in current dict (if it is a Service spec)
-                ranges = data.get("loadBalancerSourceRanges", [])
-                if ranges:
-                    for r in ranges:
-                        if InsecureDefaultsDetector.is_public_cidr(r):
-                            findings.append(
-                                CloudFinding(
-                                    format="helm",
-                                    rule_id="HELM_I001",
-                                    severity="HIGH",
-                                    evidence=f"LoadBalancer allows public access: {r}",
-                                    location=CloudLocation(path=file_path),
-                                    confidence="HIGH",
-                                    remediation="Restrict loadBalancerSourceRanges.",
-                                )
-                            )
+# Keys that are insecure when set to true: (key, severity, confidence, remediation).
+# Order is the order of the findings for one mapping.
+_INSECURE_WHEN_TRUE = (
+    ("hostPID", "HIGH", "HIGH", "Set hostPID to false."),
+    ("hostIPC", "HIGH", "HIGH", "Set hostIPC to false."),
+    ("hostNetwork", "HIGH", "HIGH", "Set hostNetwork to false."),
+    ("privileged", "CRITICAL", "HIGH", "Remove privileged flag."),
+    ("allowPrivilegeEscalation", "MEDIUM", "MEDIUM", "Set allowPrivilegeEscalation to false."),
+)
 
-            # Recurse
-            for key, value in data.items():
-                self._check_insecure_defaults(
-                    value, file_path, findings, f"{current_path}.{key}", seen
-                )
 
-        elif isinstance(data, list):
-            for i, item in enumerate(data):
-                self._check_insecure_defaults(
-                    item, file_path, findings, f"{current_path}[{i}]", seen
-                )
+def _insecure_default(
+    file_path: str, severity: str, confidence: str, evidence: str, remediation: str
+) -> CloudFinding:
+    return CloudFinding(
+        format="helm",
+        rule_id="HELM_I001",
+        severity=severity,
+        evidence=evidence,
+        location=CloudLocation(path=file_path),
+        confidence=confidence,
+        remediation=remediation,
+    )
+
+
+def _insecure_defaults_here(
+    data: Dict[Any, Any], file_path: str, current_path: str
+) -> Iterator[CloudFinding]:
+    """HELM_I001 findings for the keys of one mapping, not its children."""
+    for key, severity, confidence, remediation in _INSECURE_WHEN_TRUE:
+        # Only a YAML boolean counts: the string "true" is not reported.
+        if data.get(key) is True:
+            evidence = f"{key}: true found at '{current_path}.{key}'"
+            yield _insecure_default(file_path, severity, confidence, evidence, remediation)
+
+    run_as_user = data.get("runAsUser")
+    if isinstance(run_as_user, int) and run_as_user == 0:
+        evidence = f"runAsUser: 0 (root) found at '{current_path}.runAsUser'"
+        yield _insecure_default(file_path, "HIGH", "HIGH", evidence, "Run as non-root user.")
+
+    if data.get("type") == "LoadBalancer":
+        yield from _public_load_balancer_ranges(data, file_path)
+
+
+def _public_load_balancer_ranges(service: Dict[Any, Any], file_path: str) -> Iterator[CloudFinding]:
+    from ..detectors_insecure_defaults import InsecureDefaultsDetector
+
+    for cidr in service.get("loadBalancerSourceRanges") or []:
+        if InsecureDefaultsDetector.is_public_cidr(cidr):
+            yield _insecure_default(
+                file_path,
+                "HIGH",
+                "HIGH",
+                f"LoadBalancer allows public access: {cidr}",
+                "Restrict loadBalancerSourceRanges.",
+            )
 
 
 ANALYZERS = [HelmAnalyzer()]

@@ -778,10 +778,11 @@ experimental:               # --experimental (comma-separated; the CLI value rep
   --include-vendored)`; `meta.vendored_skipped` in JSON, a tool notification in
   SARIF).
 
-- **`critical_tests` (preview):** an optional section that maps requirements
-  to pytest tests for the critical-test regression guard. `hefesto analyze`
-  validates it and otherwise ignores it; see
-  [docs/critical-tests.md](docs/critical-tests.md).
+- **`critical_tests`:** an optional section that maps requirements to pytest
+  tests for the critical-test regression guard. `hefesto pr-review` reads it
+  from the base commit, reports deleted, skipped or emptied tests and policy
+  changes, and exits 1 for `block` entries; `hefesto analyze` validates it and
+  otherwise ignores it. See [docs/critical-tests.md](docs/critical-tests.md).
 
 - **`exclude` entries are path segments, not globs.** Each entry matches
   whole path components below the analyzed path (`tests/fixtures/` skips

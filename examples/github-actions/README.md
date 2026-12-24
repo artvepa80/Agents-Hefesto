@@ -32,6 +32,9 @@ posted on. The deduped template:
    each comment body.
 4. Filters new findings by set-subtract of existing keys.
 5. Posts only the truly new findings via `gh api`.
+6. Fails the job, after posting, when `hefesto pr-review` exited non-zero:
+   for example a `critical_tests` entry with `enforcement: block` is
+   affected (see `docs/critical-tests.md`).
 
 The dedup logic lives in `jq`, not Hefesto — Hefesto's job is to emit
 stable keys. This separation keeps the Python core network-free and
