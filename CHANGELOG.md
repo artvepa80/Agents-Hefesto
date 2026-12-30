@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — CI: the full-repository scan fails the job on a CRITICAL finding
+
+- `.github/workflows/hefesto.yml` (job `hefesto-scan`) no longer sets `continue-on-error` on the scan step, so a CRITICAL finding in the scanned tree (the repository minus the `.hefesto.yaml` excludes, `tests/` and the Python tools in `scripts/`) now turns the job red. The Action uploads the SARIF file even when the analysis fails (`if: always()`), so findings still reach code scanning.
+- No recent run would have turned red: the scan step passed in each of the last 99 runs that reached it (68 on pull requests and 31 on pushes to `main`, from 2026-11-11 to 2026-12-24), and the current tree has no CRITICAL finding with this repository's own analyzer either. The job is not a required check of `main`. `tests/test_hefesto_scan_workflow.py` keeps the step blocking and the Action's SARIF upload unconditional.
+
 ### Changed — Helm `HELM_I001`: the insecure-defaults check is split into small parts (no output change)
 
 - **Same findings.** `HelmAnalyzer._check_insecure_defaults` was one 131-line function with cyclomatic complexity 17 and nesting depth 5, reported by the project's own scan. The keys that are insecure when true are now one table, and the root-user and public LoadBalancer checks are small helpers. Rule, severity, confidence, evidence, remediation and order are unchanged; new tests pin them finding for finding.
