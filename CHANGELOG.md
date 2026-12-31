@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — `--experimental skill-security`: SKILL005, install or run without a fixed version
+
+- **What.** SKILL005 (MEDIUM) reports a command in a code block or code span of `SKILL.md`, or a server in a `.mcp.json`, that uses `npx`, `uvx`, `pip install` or `git clone` without an exact version (for git, a commit or version tag). Such a command can fetch different code on each run. It is a text check: nothing is run, installed or looked up. What it does not cover is listed in docs/ANALYSIS_RULES.md.
+- **`.mcp.json` is read.** Every `.mcp.json` under the analyzed path is read, with or without a skill, within the same excludes. One that is not valid JSON, is a symbolic link or is too large is listed under `Not analyzed`, so `--fail-on` fails unless `--allow-not-analyzed`. `meta.skill_security` has a new key, `mcp_configs`; no existing key changed.
+- **Upgrade note.** Only runs with the flag change. There, `--fail-on MEDIUM` can fail on skills it passed before, and any `--fail-on` can fail on a `.mcp.json` that could not be read. A HIGH or CRITICAL gate does not fail on SKILL005.
+
 ### Changed — CI: the full-repository scan fails the job on a CRITICAL finding
 
 - `.github/workflows/hefesto.yml` (job `hefesto-scan`) no longer sets `continue-on-error` on the scan step, so a CRITICAL finding in the scanned tree (the repository minus the `.hefesto.yaml` excludes, `tests/` and the Python tools in `scripts/`) now turns the job red. So does any other failure of the step, such as an install that fails during a PyPI outage. The Action uploads the SARIF file even when the analysis fails (`if: always()`), so findings still reach code scanning.
