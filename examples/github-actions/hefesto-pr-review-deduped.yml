@@ -41,12 +41,17 @@ jobs:
         run: pip install --quiet hefesto-ai
 
       - name: Generate findings JSON
+        id: review
         env:
           GITHUB_BASE_REF: ${{ github.event.pull_request.base.ref }}
           GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+        # Exit 1 can mean a critical_tests `block` entry is affected. Keep
+        # going so the comments are posted; the last step fails the job.
         run: |
-          hefesto pr-review > findings.json
+          status=0
+          hefesto pr-review > findings.json || status=$?
           cat findings.json
+          echo "status=$status" >> "$GITHUB_OUTPUT"
 
       - name: Collect existing dedup keys from PR comments
         env:
@@ -96,3 +101,9 @@ jobs:
               -f side=RIGHT \
               || echo "warning: post failed for $path:$line"
           done
+
+      - name: Fail when hefesto pr-review failed
+        if: steps.review.outputs.status != '0'
+        run: |
+          echo "hefesto pr-review exited ${{ steps.review.outputs.status }}; see the Generate findings JSON step."
+          exit 1

@@ -213,3 +213,45 @@ def test_analyze_rejects_an_invalid_section(tmp_path: Path):
     result = CliRunner().invoke(cli, ["analyze", str(root / "mod.py"), "--quiet"])
     assert result.exit_code == 2
     assert "critical_tests" in result.output
+
+
+def test_alias_bomb_fails_fast_with_a_short_message():
+    import time
+
+    import yaml
+
+    lines = ["a0: &a0 [x.py::t, x.py::t]"]
+    lines += [f"a{n}: &a{n} [*a{n - 1}, *a{n - 1}]" for n in range(1, 30)]
+    lines += [
+        "critical_tests:",
+        "  entries:",
+        "    - id: e",
+        "      requirement: r",
+        "      tests: *a29",
+        "      enforcement: *a29",
+    ]
+    data = yaml.safe_load("\n".join(lines))
+    started = time.perf_counter()
+    with pytest.raises(ConfigError) as info:
+        parse_critical_tests(data["critical_tests"])
+    assert time.perf_counter() - started < 5
+    assert len(str(info.value)) < 400
+    assert "test must be a string" in str(info.value)
+
+
+def test_large_entry_and_long_id_parse_quickly():
+    import time
+
+    tests = [f"tests/test_big.py::test_{i}" for i in range(20000)]
+    started = time.perf_counter()
+    policy = parse_critical_tests(
+        {"entries": [{"id": "x" * 100000, "requirement": "r", "tests": tests}]}
+    )
+    assert time.perf_counter() - started < 5
+    assert len(policy.entries[0].tests) == 20000
+    with pytest.raises(ConfigError) as info:
+        parse_critical_tests(
+            {"entries": [{"id": "x" * 100000, "requirement": "r", "tests": tests + tests[:1]}]}
+        )
+    assert "listed more than once" in str(info.value)
+    assert len(str(info.value)) < 600

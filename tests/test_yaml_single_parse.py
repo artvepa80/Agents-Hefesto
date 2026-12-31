@@ -123,8 +123,21 @@ class TestLoaderEquivalence:
         privileged = [i.line for i in c_issues if "privileged" in i.message]
         assert privileged == [24]
 
-    def test_custom_tags_match_including_syntax_line(self, tmp_path, monkeypatch, both_loaders):
-        path = _write(tmp_path, "stack.yaml", CUSTOM_TAGS)
+    def test_custom_tags_match_without_syntax_finding(self, tmp_path, monkeypatch, both_loaders):
+        # Local tags (!Ref, !GetAtt) are CloudFormation's, not syntax errors:
+        # both loaders accept them and report the same findings.
+        _write(tmp_path, "stack.yaml", CUSTOM_TAGS)
+        c_sig, c_issues, _ = _with_loader(monkeypatch, both_loaders[0], tmp_path)
+        p_sig, _, _ = _with_loader(monkeypatch, both_loaders[1], tmp_path)
+        assert c_sig == p_sig
+        assert SYNTAX not in {i.issue_type for i in c_issues}
+        assert any("DBPassword" in i.message or "password" in i.message for i in c_issues)
+
+    def test_python_tag_still_matches_including_syntax_line(
+        self, tmp_path, monkeypatch, both_loaders
+    ):
+        text = CUSTOM_TAGS.replace("!Ref NameParam", "!!python/object/apply:os.system ['true']")
+        path = _write(tmp_path, "stack.yaml", text)
         c_sig, c_issues, _ = _with_loader(monkeypatch, both_loaders[0], tmp_path)
         p_sig, _, _ = _with_loader(monkeypatch, both_loaders[1], tmp_path)
         assert c_sig == p_sig

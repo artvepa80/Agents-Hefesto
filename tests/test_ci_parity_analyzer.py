@@ -16,9 +16,18 @@ from enum import Enum
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from hefesto.analyzers.operational_truth import CiParityAnalyzer
 from hefesto.core.analysis_models import AnalysisIssueSeverity, AnalysisIssueType
 from hefesto.core.analyzer_engine import AnalyzerEngine
+
+
+@pytest.fixture(autouse=True)
+def _outside_ci(monkeypatch):
+    """Run as on a developer machine; the CI variables are set per test."""
+    for name in ("CI", "GITHUB_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _write(path: Path, content: str) -> None:
@@ -270,3 +279,51 @@ def test_ci_parity_analyzer_uses_engine_hook(tmp_path: Path) -> None:
     # anchored to .flake8 should not inflate the count beyond the real file).
     real = [fr for fr in report.file_results if not fr.metadata.get("synthetic")]
     assert report.summary.files_analyzed == len(real)
+
+
+# ---------------------------------------------------------------- In CI
+
+
+@pytest.mark.parametrize("name, value", [("CI", "true"), ("GITHUB_ACTIONS", "true")])
+def test_ci_parity_skips_machine_checks_inside_ci(tmp_path: Path, monkeypatch, name, value) -> None:
+    """Inside a CI job the "local" Python and tools are the runner's, so
+    comparing them with the CI config reports the runner, not the repository.
+    The flake8 config check compares two files and still runs."""
+    _project_with_workflow(tmp_path)
+    monkeypatch.setenv(name, value)
+    with (
+        patch("hefesto.validators.ci_parity.CIParityChecker.check_python_version") as mock_python,
+        patch("hefesto.validators.ci_parity.CIParityChecker.check_tool_versions") as mock_tools,
+        patch(
+            "hefesto.validators.ci_parity.CIParityChecker.check_flake8_config",
+            return_value=[],
+        ) as mock_flake8,
+    ):
+        issues = CiParityAnalyzer().analyze_project(tmp_path)
+
+    assert issues == []
+    mock_python.assert_not_called()
+    mock_tools.assert_not_called()
+    mock_flake8.assert_called_once()
+
+
+def test_ci_parity_ci_false_is_a_developer_machine(tmp_path: Path, monkeypatch) -> None:
+    _project_with_workflow(tmp_path)
+    monkeypatch.setenv("CI", "false")
+    with (
+        patch(
+            "hefesto.validators.ci_parity.CIParityChecker.check_python_version",
+            return_value=[],
+        ) as mock_python,
+        patch(
+            "hefesto.validators.ci_parity.CIParityChecker.check_tool_versions",
+            return_value=[],
+        ) as mock_tools,
+        patch(
+            "hefesto.validators.ci_parity.CIParityChecker.check_flake8_config",
+            return_value=[],
+        ),
+    ):
+        CiParityAnalyzer().analyze_project(tmp_path)
+    mock_python.assert_called_once()
+    mock_tools.assert_called_once()

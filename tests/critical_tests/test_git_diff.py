@@ -1,5 +1,6 @@
 """Tests for hefesto.critical_tests.git_diff (merge-base, name-status, renames)."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -13,9 +14,11 @@ from hefesto.critical_tests.git_diff import (
     FileChange,
     GitError,
     changed_files,
+    decode_python_source,
     merge_base,
     pair_test_files,
     parse_name_status,
+    read_bytes_at,
     read_file_at,
 )
 
@@ -129,6 +132,37 @@ def test_read_file_at(repo: Path) -> None:
     head = _git(repo, "rev-parse", "HEAD")
     assert read_file_at(repo, head, "tests/test_edit.py") == "def test_e():\n    assert 2 == 2\n"
     assert read_file_at(repo, head, "tests/missing.py") is None
+
+
+def test_read_bytes_at_returns_raw_bytes(repo: Path) -> None:
+    (repo / "tests" / "test_edit.py").write_bytes(b"x = 'caf\xe9'\n")
+    head = _commit(repo, "latin-1")
+    assert read_bytes_at(repo, head, "tests/test_edit.py") == b"x = 'caf\xe9'\n"
+    assert read_bytes_at(repo, head, "tests/missing.py") is None
+
+
+@pytest.mark.parametrize(
+    "data, expected",
+    [
+        (b"x = 1\n", "x = 1\n"),
+        (b"\xef\xbb\xbfx = 1\n", "x = 1\n"),
+        ("# coding: latin-1\nx = 'é'\n".encode("latin-1"), "# coding: latin-1\nx = 'é'\n"),
+        (b"x = 'caf\xe9'\n", "x = 'caf\udce9'\n"),
+        (b"# coding: no-such-codec\nx = 1\n", "# coding: no-such-codec\nx = 1\n"),
+    ],
+)
+def test_decode_python_source(data: bytes, expected: str) -> None:
+    assert decode_python_source(data) == expected
+
+
+def test_changed_files_with_a_path_that_is_not_utf8(repo: Path) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    name = os.fsdecode(b"tests/caf\xe9.py")
+    Path(repo, name).write_text("def test_x():\n    assert 1\n")
+    head = _commit(repo, "latin-1 name")
+    (change,) = changed_files(repo, base, head)
+    assert (change.status, change.new_path) == (ADDED, name)
+    assert read_file_at(repo, head, name) == "def test_x():\n    assert 1\n"
 
 
 # ------------------------------------------------------------ pairing

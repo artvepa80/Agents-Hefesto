@@ -75,7 +75,7 @@ _SECURITY_WORDS = re.compile(
     r"|PUBLIC_ACCESS|OPEN_SECURITY_GROUP|OVERLY_PERMISSIVE|MISSING_ENCRYPTION"
     r"|INSECURE|MISCONFIGURATION|EXECUTION_POLICY|REMOTE_CODE|INVOKE_EXPRESSION"
     r"|ROOT_USER|CURL_BASH|MISSING_USER|WEAK_PERMISSIONS|ACCEPT_UNVALIDATED"
-    r"|CONNECT_LITERAL|MISSING_SAFETY"
+    r"|CONNECT_LITERAL|MISSING_SAFETY|XSS"
 )
 _CWE = re.compile(r"CWE-(\d+)", re.I)
 _DIGITS = re.compile(r"\d+")
@@ -93,6 +93,7 @@ class SARIFReporter:
         self._lines: Dict[str, List[str]] = {}
         self._not_analyzed: List[Dict[str, Any]] = []
         self._decoded_with_fallback: List[Dict[str, Any]] = []
+        self._experimental: List[str] = []
 
     def generate(self, report: AnalysisReport) -> str:
         """SARIF log as a JSON string."""
@@ -102,6 +103,7 @@ class SARIFReporter:
         meta = getattr(report, "meta", None) or {}
         self._not_analyzed = list(meta.get("not_analyzed") or [])
         self._decoded_with_fallback = list(meta.get("decoded_with_fallback") or [])
+        self._experimental = list(meta.get("experimental") or [])
         suppressed: List[AnalysisIssue] = list(getattr(report, "get_suppressed_issues", list)())
         issues = sorted(
             [*report.get_all_issues(), *suppressed],
@@ -162,6 +164,8 @@ class SARIFReporter:
         taxonomy = _cwe_taxonomy(rules)
         if taxonomy:
             run["taxonomies"] = [taxonomy]
+        if self._experimental:
+            run["properties"] = {"experimental": list(self._experimental)}
         run["results"] = results
         return {
             "$schema": SARIF_SCHEMA,
@@ -304,7 +308,7 @@ def _rule_id(issue: AnalysisIssue) -> str:
 # Display names that differ from the rule id. HIGH_COMPLEXITY also carries
 # MEDIUM findings (score 6 to 10), so "High complexity" misread as a severity.
 # The id stays HIGH_COMPLEXITY: code scanning matches alerts by rule id.
-_DISPLAY_NAMES: Dict[str, str] = {"HIGH_COMPLEXITY": "Complexity"}
+_DISPLAY_NAMES: Dict[str, str] = {"HIGH_COMPLEXITY": "Complexity", "XSS_RISK": "XSS"}
 
 
 def _rule(rid: str, issues: List[AnalysisIssue]) -> Dict[str, Any]:
@@ -478,9 +482,16 @@ def _default_root() -> Path:
 
 def _info_notes(report: AnalysisReport) -> List[str]:
     """Run-level notes that are not findings (``level: note``)."""
-    vendored = (getattr(report, "meta", None) or {}).get("vendored_skipped") or {}
-    if not vendored.get("count"):
-        return []
-    from hefesto.core.analyzer_engine import vendored_skip_message
+    meta = getattr(report, "meta", None) or {}
+    notes: List[str] = []
+    vendored = meta.get("vendored_skipped") or {}
+    if vendored.get("count"):
+        from hefesto.core.analyzer_engine import vendored_skip_message
 
-    return [vendored_skip_message(vendored["count"])]
+        notes.append(vendored_skip_message(vendored["count"]))
+    skills = meta.get("skill_security")
+    if skills is not None:
+        from hefesto.analyzers.skill_security import coverage_summary
+
+        notes.append(coverage_summary(skills))
+    return notes

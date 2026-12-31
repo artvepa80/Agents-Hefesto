@@ -1,9 +1,17 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 from hefesto.core.config_parse import load_json, load_yaml, yaml_installed
 
 from ..detectors import SecretDetector
 from ..finding_schema import CloudFinding, CloudLocation
+from ..visit import first_visit
+from .inline_code import INLINE_CODE_KEYS, inline_code_secrets, inline_code_text
+from .sensitive_names import (
+    is_hardcoded_secret,
+    is_placeholder,
+    is_secret_default,
+    is_secret_name,
+)
 
 
 class CloudFormationAnalyzer:
@@ -47,7 +55,21 @@ class CloudFormationAnalyzer:
                 # Check for sensitive defaults
                 default_val = config.get("Default")
                 if default_val and isinstance(default_val, str):
-                    if SecretDetector.is_suspicious_key(param_name):
+                    if is_secret_default(param_name, default_val) and is_placeholder(default_val):
+                        findings.append(
+                            CloudFinding(
+                                format="cloudformation",
+                                rule_id="CFN_S001",
+                                severity="MEDIUM",
+                                evidence=(
+                                    f"Parameter '{param_name}' has a placeholder default value."
+                                ),
+                                location=CloudLocation(path=file_path),
+                                confidence="HIGH",
+                                remediation="Replace the placeholder or remove the default value.",
+                            )
+                        )
+                    elif is_secret_default(param_name, default_val):
                         findings.append(
                             CloudFinding(
                                 format="cloudformation",
@@ -69,7 +91,7 @@ class CloudFormationAnalyzer:
                 if str(is_no_echo).lower() == "true":
                     continue
 
-                if SecretDetector.is_suspicious_key(param_name):
+                if is_secret_name(param_name):
                     # refine: ensure we don't flag harmless params unless they really look like secrets  # noqa: E501
                     # For CFN, Type: String is common. We rely on the name + context.
                     # If it has a Default, it's definitely risky if it's a password.
@@ -90,64 +112,127 @@ class CloudFormationAnalyzer:
         # 2. Check Resources (recursive)
         resources = template.get("Resources", {})
         if isinstance(resources, dict):
+            # A YAML alias is the same object as its anchor, so each mapping
+            # and list is walked once per template. Walking every alias
+            # expanded a 9-level alias bomb to 9**9 nodes (about a minute).
+            seen: Set[int] = set()
             for res_name, res_def in resources.items():
                 if not isinstance(res_def, dict):
                     continue
 
                 # Recursive walk of the resource definition
-                self._scan_resource_recursive(res_def, file_path, findings, f"Resources.{res_name}")
+                self._scan_resource_recursive(
+                    res_def, file_path, findings, f"Resources.{res_name}", seen
+                )
 
         return findings
 
     def _scan_resource_recursive(
-        self, data: Any, file_path: str, findings: List[CloudFinding], current_path: str
+        self,
+        data: Any,
+        file_path: str,
+        findings: List[CloudFinding],
+        current_path: str,
+        seen: Optional[Set[int]] = None,
     ):
+        if seen is None:
+            seen = set()
+        if not first_visit(data, seen):
+            return
         if isinstance(data, dict):
             for key, value in data.items():
                 new_path = f"{current_path}.{key}"
+                if key in INLINE_CODE_KEYS:
+                    self._check_inline_code(value, new_path, file_path, findings)
                 if isinstance(value, str):
-                    # Check value
-                    if SecretDetector.is_suspicious_key(key) and SecretDetector.is_hardcoded_value(
-                        value
-                    ):
-                        findings.append(
-                            CloudFinding(
-                                format="cloudformation",
-                                rule_id="CFN_S001",
-                                severity="CRITICAL",
-                                evidence=f"Resource property '{new_path}' has hardcoded value.",
-                                location=CloudLocation(path=file_path),
-                                confidence="HIGH",
-                                remediation=(
-                                    "Use dynamic reference ({{resolve:secretsmanager:...}}) "
-                                    "or Ref to parameter."
-                                ),
-                            )
-                        )
-
-                    # Also check for critical patterns in value regardless of key
-                    critical_matches = SecretDetector.check_value(value)
-                    if critical_matches:
-                        for match in critical_matches:
-                            findings.append(
-                                CloudFinding(
-                                    format="cloudformation",
-                                    rule_id="CFN_S001",
-                                    severity="CRITICAL",
-                                    evidence=(
-                                        f"Critical secret pattern found in '{new_path}': {match}"
-                                    ),
-                                    location=CloudLocation(path=file_path),
-                                    confidence="HIGH",
-                                    remediation="Revoke and rotate secret immediately.",
-                                )
-                            )
+                    self._check_resource_value(key, value, new_path, file_path, findings)
                 else:
-                    self._scan_resource_recursive(value, file_path, findings, new_path)
+                    self._scan_resource_recursive(value, file_path, findings, new_path, seen)
 
         elif isinstance(data, list):
             for i, item in enumerate(data):
-                self._scan_resource_recursive(item, file_path, findings, f"{current_path}[{i}]")
+                self._scan_resource_recursive(
+                    item, file_path, findings, f"{current_path}[{i}]", seen
+                )
+
+    @staticmethod
+    def _check_inline_code(
+        value: Any, new_path: str, file_path: str, findings: List[CloudFinding]
+    ) -> None:
+        """A secret assigned in Lambda inline code (``Code.ZipFile``, SAM ``InlineCode``)."""
+        code = inline_code_text(value)
+        if code is None:
+            return
+        for line_no, kind in inline_code_secrets(code):
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="HIGH",
+                    evidence=f"Hardcoded {kind} in inline code at '{new_path}', line {line_no}.",
+                    location=CloudLocation(path=file_path),
+                    confidence="MEDIUM",
+                    remediation=(
+                        "Read the secret at runtime from Secrets Manager or SSM Parameter "
+                        "Store, or pass it in an environment variable from a NoEcho parameter."
+                    ),
+                )
+            )
+
+    @staticmethod
+    def _check_resource_value(
+        key: Any, value: str, new_path: str, file_path: str, findings: List[CloudFinding]
+    ) -> None:
+        """Secret checks for one string property of a resource."""
+        if is_hardcoded_secret(key, value) and is_placeholder(value):
+            # Deployed as the password if nobody replaces it, so still reported,
+            # but a marker is not a leaked credential: it does not block a gate.
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="MEDIUM",
+                    evidence=(
+                        f"Resource property '{new_path}' has a placeholder credential; "
+                        "replace it before deploying."
+                    ),
+                    location=CloudLocation(path=file_path),
+                    confidence="HIGH",
+                    remediation=(
+                        "Replace the placeholder with a dynamic reference "
+                        "({{resolve:secretsmanager:...}}) or a Ref to a NoEcho parameter."
+                    ),
+                )
+            )
+        elif is_hardcoded_secret(key, value):
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="CRITICAL",
+                    evidence=f"Resource property '{new_path}' has hardcoded value.",
+                    location=CloudLocation(path=file_path),
+                    confidence="HIGH",
+                    remediation=(
+                        "Use dynamic reference ({{resolve:secretsmanager:...}}) "
+                        "or Ref to parameter."
+                    ),
+                )
+            )
+
+        # Also check for critical patterns in value regardless of key
+        for match in SecretDetector.check_value(value) or []:
+            findings.append(
+                CloudFinding(
+                    format="cloudformation",
+                    rule_id="CFN_S001",
+                    severity="CRITICAL",
+                    evidence=f"Critical secret pattern found in '{new_path}': {match}",
+                    location=CloudLocation(path=file_path),
+                    confidence="HIGH",
+                    remediation="Revoke and rotate secret immediately.",
+                )
+            )
 
     def _check_insecure_defaults(
         self, template: Dict[str, Any], file_path: str

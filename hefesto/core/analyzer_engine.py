@@ -18,7 +18,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from hefesto.core.analysis_models import (
     AnalysisIssue,
@@ -154,6 +154,8 @@ _SUFFIX_EXCLUDES = frozenset({".egg-info"})
 # analyzes it). Only JavaScript files are affected; a Go or PHP ``vendor/``
 # tree stays in scope.
 _JS_SUFFIXES = (".js", ".mjs", ".cjs")
+# Files of the experimental ``c-cpp`` feature (globs of the C and C++ specs).
+_C_CPP_SUFFIXES = frozenset({".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx"})
 # Directories that only ever hold copied or installed third-party packages.
 _VENDOR_DIRS = frozenset({"vendor", "vendors", "bower_components", "jspm_packages"})
 # Web static-asset roots, and the library directories that hold copied
@@ -189,8 +191,30 @@ def _not_analyzed_reason(entry: Dict[str, Any]) -> str:
             f"tree-sitter grammar '{entry.get('grammar')}' could not be loaded"
             f" ({entry.get('exception')}; offline, or an empty or damaged grammar cache?)"
         )
+    if entry.get("reason") == "parse_error":
+        return "the grammar could not parse any declaration in it"
+    skill = _skill_not_read_reason(entry)
+    if skill:
+        return skill
     what = "could not be read" if entry.get("reason") == "read_error" else "analyzer failed"
     return f"{what} ({entry.get('exception')})"
+
+
+def _skill_not_read_reason(entry: Dict[str, Any]) -> str:
+    """Reason text for a skill file that ``--experimental skill-security`` did not read."""
+    reason = entry.get("reason")
+    if reason == "skill_file_too_large":
+        return f"skill file over {entry.get('limit'):,} bytes, not read by skill-security"
+    if reason == "skill_file_limit":
+        return (
+            f"{entry.get('count')} skill file(s) past the limit of {entry.get('limit'):,}"
+            " per skill, not read by skill-security"
+        )
+    if reason == "skill_symlink":
+        return "symbolic link inside a skill, not followed by skill-security"
+    if reason == "skill_not_regular_file":
+        return "not a regular file, not read by skill-security"
+    return ""
 
 
 def _is_grammar_pack_error(exc: BaseException) -> bool:
@@ -269,6 +293,21 @@ def _relative_parts(path: Path, root: Path) -> Tuple[str, ...]:
         return path.parts
 
 
+_SEVERITY_RANK = {
+    AnalysisIssueSeverity.LOW: 1,
+    AnalysisIssueSeverity.MEDIUM: 2,
+    AnalysisIssueSeverity.HIGH: 3,
+    AnalysisIssueSeverity.CRITICAL: 4,
+}
+
+
+def _real_path(file: Path) -> Path:
+    try:
+        return file.resolve()
+    except (OSError, RuntimeError):
+        return file
+
+
 class AnalyzerEngine:
     """Main analysis engine that orchestrates all analyzers."""
 
@@ -279,6 +318,8 @@ class AnalyzerEngine:
         scope_config: Any = None,
         enrich_config: Any = None,
         quiet: bool = False,
+        enrich_min_severity: str = "MEDIUM",
+        enrich_max_findings: int = 50,
     ):
         """
         Initialize analyzer engine.
@@ -289,10 +330,15 @@ class AnalyzerEngine:
             scope_config: Optional ScopeGatingConfig (PRO feature, None = no gating)
             enrich_config: Optional EnrichmentConfig (PRO feature, None = no enrichment)
             quiet: Suppress non-essential stderr output, including parser-skip warnings
+            enrich_min_severity: Only findings at or above this severity are enriched
+            enrich_max_findings: At most this many findings are enriched per run
+                (highest severity first; 0 disables enrichment calls)
         """
         self.severity_threshold = AnalysisIssueSeverity(severity_threshold)
         # COBOL program lineage (``--lineage``); off by default so the default run is unchanged.
         self.collect_lineage = False
+        # ``--experimental`` names; empty by default (MCP and library callers never set it).
+        self._experimental: FrozenSet[str] = frozenset()
         self.analyzers: List[Any] = []
         self._project_analyzers: List[Any] = []
         self.verbose = verbose
@@ -302,6 +348,8 @@ class AnalyzerEngine:
         self._scope_config = scope_config
         self._enrich_config = enrich_config
         self._enrich_orchestrator: Any = None
+        self._enrich_min_severity = AnalysisIssueSeverity(enrich_min_severity)
+        self._enrich_max_findings = max(0, int(enrich_max_findings))
         self._scope_skipped: list = []
         self._multilang_skip_report: Any = None
         self._tsjs_parser: Any = None
@@ -309,6 +357,9 @@ class AnalyzerEngine:
         self._parser_failures: List[Dict[str, Any]] = []  # files skipped due to parser errors
         # Found files that could not be read or whose analyzer raised
         self._not_analyzed: List[Dict[str, Any]] = []
+        # ``--experimental skill-security``: what the skill rules read (meta.skill_security)
+        self._skill_coverage: List[Dict[str, Any]] = []
+        self._skill_security_ran = False
         # First grammar-load failure per language, kept for this engine (one
         # run) only, so an offline or hanging download is tried once per
         # grammar instead of once per file. Never persisted.
@@ -336,10 +387,7 @@ class AnalyzerEngine:
 
         # Initialize enrichment orchestrator if config provided
         if enrich_config is not None:
-            from hefesto.pro_optional import HAS_ENRICHMENT, EnrichmentOrchestrator
-
-            if HAS_ENRICHMENT and EnrichmentOrchestrator is not None:
-                self._enrich_orchestrator = EnrichmentOrchestrator([])
+            self._enrich_orchestrator = self._build_enrich_orchestrator(enrich_config)
 
         # Initialize multilang parser + skip report if available
         from hefesto.pro_optional import HAS_MULTILANG, SkipReport, TsJsParser
@@ -468,8 +516,32 @@ class AnalyzerEngine:
     def _is_cobol_path(path: Path) -> bool:
         return path.suffix.lower() in (".cbl", ".cob", ".cobol", ".cpy", ".pco")
 
+    @property
+    def experimental(self) -> FrozenSet[str]:
+        """Enabled ``--experimental`` names."""
+        return self._experimental
+
+    @experimental.setter
+    def experimental(self, names: Iterable[str]) -> None:
+        self._experimental = frozenset(names)
+        for analyzer in [*self.analyzers, *self._project_analyzers]:
+            self._apply_experimental(analyzer)
+
+    def _apply_experimental(self, analyzer: Any) -> None:
+        if hasattr(analyzer, "lang_rules"):
+            analyzer.lang_rules = "lang-security" in self._experimental
+        if hasattr(analyzer, "js_rules"):
+            from hefesto.core.experimental import JS_SECURITY
+
+            analyzer.js_rules = JS_SECURITY in self._experimental
+        if hasattr(analyzer, "skill_rules"):
+            from hefesto.core.experimental import SKILL_SECURITY
+
+            analyzer.skill_rules = SKILL_SECURITY in self._experimental
+
     def register_analyzer(self, analyzer):
         """Register an analyzer instance."""
+        self._apply_experimental(analyzer)
         self.analyzers.append(analyzer)
 
     def register_project_analyzer(self, analyzer):
@@ -480,6 +552,7 @@ class AnalyzerEngine:
         -> List[AnalysisIssue]``. Findings are folded into file results by
         their ``file_path`` attribute.
         """
+        self._apply_experimental(analyzer)
         self._project_analyzers.append(analyzer)
 
     def analyze_path(
@@ -548,7 +621,7 @@ class AnalyzerEngine:
 
         # Project-level analyzers (Phase 1a — Operational Truth)
         if self._project_analyzers:
-            project_issues = self._run_project_analyzers(path_obj)
+            project_issues = self._run_project_analyzers(path_obj, exclude_patterns)
             if project_issues:
                 self._fold_project_issues(file_results, project_issues)
                 all_issues.extend(project_issues)
@@ -681,18 +754,14 @@ class AnalyzerEngine:
 
         # If a single file is provided, evaluate support with shebang-aware detection.
         if path.is_file():
-            try:
-                txt = path.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                txt = None
-            return [path] if LanguageDetector.is_supported(path, txt) else []
+            return [path] if self._single_file_supported(path) else []
 
         supported_files: List[Path] = []
 
         # Use registry-backed globs to discover files (Dockerfile.*, *.tf.json, etc.)
         for glob in LanguageDetector.get_supported_file_globs():
             for file in path.rglob(glob):
-                if excluded(file) or not file.is_file():
+                if excluded(file) or not self._discoverable(file):
                     continue
                 supported_files.append(file)
 
@@ -705,8 +774,43 @@ class AnalyzerEngine:
                 if LanguageDetector.is_supported(file):
                     supported_files.append(file)
 
-        # Dedupe preserving order
-        return list(dict.fromkeys(supported_files))
+        # Dedupe preserving order. Symlinks that point at the same file are
+        # analyzed once: the file is resolved before analysis, so each link
+        # would otherwise repeat every finding.
+        unique: Dict[Path, Path] = {}
+        for file in supported_files:
+            unique.setdefault(_real_path(file), file)
+        return list(unique.values())
+
+    def _single_file_supported(self, path: Path) -> bool:
+        """A file named on the command line, with shebang-aware detection."""
+        try:
+            txt: Optional[str] = path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            txt = None
+        return LanguageDetector.is_supported(path, txt) and self._experiment_allows(path)
+
+    def _discoverable(self, file_path: Path) -> bool:
+        """A regular file that no experimental gate holds back."""
+        return file_path.is_file() and self._experiment_allows(file_path)
+
+    def _experiment_allows(self, file_path: Path) -> bool:
+        """C and C++ files are found only with ``--experimental c-cpp``.
+
+        An Objective-C ``.h`` is then left out like any unrecognized file.
+        """
+        suffix = file_path.suffix.lower()
+        if suffix not in _C_CPP_SUFFIXES:
+            return True
+        if "c-cpp" not in self.experimental:
+            return False
+        if suffix != ".h":
+            return True
+        try:
+            text = file_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False
+        return LanguageDetector.detect(file_path, text) != Language.UNKNOWN
 
     def _analyze_file(self, file_path: Path) -> Optional[FileAnalysisResult]:
         """Analyze a single file (multi-language support)."""
@@ -863,6 +967,16 @@ class AnalyzerEngine:
             except Exception as exc:
                 self._record_parser_failure(file_path, language, exc)
                 return None
+            if getattr(tree, "unparseable", False):
+                self._not_analyzed.append(
+                    {
+                        "path": str(file_path),
+                        "language": language.value,
+                        "reason": "parse_error",
+                        "exception": "UnparseableSource",
+                    }
+                )
+                return None
 
             # LOC already calculated above
 
@@ -917,21 +1031,36 @@ class AnalyzerEngine:
         self._decoded_with_fallback.append({"path": str(file_path), "encoding": FALLBACK_ENCODING})
         return code
 
-    def _run_project_analyzers(self, project_root: Path) -> List[AnalysisIssue]:
+    def _run_project_analyzers(
+        self, project_root: Path, exclude_patterns: Optional[List[str]] = None
+    ) -> List[AnalysisIssue]:
         """Run registered project-level analyzers once against the project root.
+
+        An analyzer with an ``exclude_patterns`` attribute gets the run's
+        explicit excludes. One with ``not_analyzed`` reports files it should
+        have read and did not (``meta.not_analyzed``); one with ``coverage``
+        reports what it read (``meta.skill_security``).
 
         Individual analyzer failures are logged and skipped — they must not
         break file-level analysis.
         """
         issues: List[AnalysisIssue] = []
+        not_analyzed_before = len(self._not_analyzed)
         for panalyzer in self._project_analyzers:
             name = type(panalyzer).__name__
+            if hasattr(panalyzer, "exclude_patterns"):
+                panalyzer.exclude_patterns = list(exclude_patterns or [])
             try:
                 result = panalyzer.analyze_project(project_root) or []
             except Exception as exc:
                 logger.debug("Project analyzer %s failed: %s", name, exc)
                 continue
             issues.extend(result)
+            self._not_analyzed.extend(getattr(panalyzer, "not_analyzed", None) or [])
+            if getattr(panalyzer, "skill_rules", False):
+                self._skill_coverage.extend(getattr(panalyzer, "coverage", None) or [])
+                self._skill_security_ran = True
+        self._emit_not_analyzed(not_analyzed_before)
         return self._filter_by_severity(issues)
 
     def _fold_project_issues(
@@ -1259,11 +1388,52 @@ class AnalyzerEngine:
             }
         }
 
-    def _enrich_findings(self, file_results: "List[FileAnalysisResult]") -> None:
-        """Attach enrichment metadata to each finding (EPIC 3).
+    @staticmethod
+    def _build_enrich_orchestrator(enrich_config: Any) -> Any:
+        """Build the PRO orchestrator with the providers named in the config.
 
-        Mutates ``issue.metadata["enrichment"]`` in-place.
+        Providers come from the ``hefesto.enrichment_providers`` entry points;
+        only names listed in ``enrich_config.providers`` are loaded.
+        """
+        from hefesto.core.enrichment_providers import load_enrichment_providers
+        from hefesto.pro_optional import (
+            HAS_ENRICHMENT,
+            EnrichmentCache,
+            EnrichmentOrchestrator,
+            EnrichmentProvider,
+        )
+
+        if not HAS_ENRICHMENT or EnrichmentOrchestrator is None:
+            return None
+        names = list(getattr(enrich_config, "providers", None) or [])
+        providers = load_enrichment_providers(names, EnrichmentProvider) if names else []
+        cache = None
+        if EnrichmentCache is not None:
+            cache = EnrichmentCache(
+                ttl=enrich_config.cache_ttl_seconds,
+                max_size=enrich_config.cache_max_size,
+            )
+        return EnrichmentOrchestrator(providers, cache=cache)
+
+    def _enrich_targets(self, file_results: "List[FileAnalysisResult]") -> List[Tuple[Any, Any]]:
+        """Findings to enrich: at or above the severity floor, capped, highest first."""
+        floor = _SEVERITY_RANK[self._enrich_min_severity]
+        candidates = [
+            (file_result, issue)
+            for file_result in file_results
+            for issue in file_result.issues
+            if _SEVERITY_RANK.get(issue.severity, 0) >= floor
+        ]
+        candidates.sort(key=lambda pair: -_SEVERITY_RANK.get(pair[1].severity, 0))
+        return candidates[: self._enrich_max_findings]
+
+    def _enrich_findings(self, file_results: "List[FileAnalysisResult]") -> None:
+        """Attach enrichment metadata to selected findings (EPIC 3).
+
+        Mutates ``issue.metadata["enrichment"]`` in-place. Only findings chosen
+        by ``_enrich_targets`` are sent; the others get no ``enrichment`` key.
         Orchestrator never raises — errors become status=error in the dict.
+        Enrichment never changes severities, the finding list, or the exit code.
         """
         from hefesto.pro_optional import EnrichmentInput
 
@@ -1273,16 +1443,15 @@ class AnalyzerEngine:
         orch = self._enrich_orchestrator
         config = self._enrich_config
 
-        for file_result in file_results:
-            for issue in file_result.issues:
-                inp = EnrichmentInput(
-                    file_path=issue.file_path,
-                    finding_summary=issue.message,
-                    language=file_result.language,
-                    snippet=issue.code_snippet,
-                )
-                result = orch.run(inp, config)
-                issue.metadata["enrichment"] = result.to_dict()
+        for file_result, issue in self._enrich_targets(file_results):
+            inp = EnrichmentInput(
+                file_path=issue.file_path,
+                finding_summary=issue.message,
+                language=file_result.language,
+                snippet=issue.code_snippet,
+            )
+            result = orch.run(inp, config)
+            issue.metadata["enrichment"] = result.to_dict()
 
     def _file_records(self) -> Dict[str, Any]:
         """Per-file records for ``meta``; empty lists are left out."""
@@ -1296,6 +1465,8 @@ class AnalyzerEngine:
     def _build_meta(self) -> dict:
         """Assemble the ``meta`` dict for the report from PRO features."""
         meta: dict = {}
+        if self._experimental:
+            meta["experimental"] = sorted(self._experimental)
 
         # Scope gating summary (EPIC 1)
         if self._scope_config is not None and self._scope_skipped:
@@ -1330,6 +1501,13 @@ class AnalyzerEngine:
         # Parser failures (silent skips of tree-sitter-dependent languages),
         # files not analyzed, files decoded with the fallback encoding
         meta.update(self._file_records())
+
+        # Agent skills read by --experimental skill-security (absent without the flag)
+        if self._skill_security_ran:
+            meta["skill_security"] = {
+                "skills": list(self._skill_coverage),
+                "complete": all(s.get("not_read", 0) == 0 for s in self._skill_coverage),
+            }
 
         # Vendored/minified JavaScript left out of the run (--include-vendored)
         if self._vendored_skipped:

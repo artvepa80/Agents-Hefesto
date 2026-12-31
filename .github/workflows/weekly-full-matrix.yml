@@ -29,12 +29,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
 
       - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -103,11 +103,11 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: "pip"
@@ -117,7 +117,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[multilang]"
 
-      - name: Prefetch the 6 grammars (no download during the smoke)
+      - name: Prefetch the grammars (no download during the smoke or the tests)
         env:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
@@ -125,7 +125,8 @@ jobs:
           import os, time, traceback
           from tree_sitter_language_pack import download, downloaded_languages
 
-          langs = ["javascript", "typescript", "java", "go", "rust", "csharp"]
+          # The 6 smoke languages, plus the grammars the unit tests below need.
+          langs = ["javascript", "typescript", "java", "go", "rust", "csharp", "c", "cpp", "tsx"]
           cache = os.environ["TREE_SITTER_LANGUAGE_PACK_CACHE_DIR"]
           os.makedirs(cache, exist_ok=True)
           last = None
@@ -198,4 +199,4 @@ jobs:
           TREE_SITTER_LANGUAGE_PACK_CACHE_DIR: ${{ runner.temp }}/tslp-cache
         run: |
           pip install -e ".[multilang,dev]"
-          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py
+          python -m pytest -q -rs -p no:cacheprovider --no-cov tests/test_eval_usage_ast.py tests/test_default_exclude_vendored_js.py tests/test_zero_files_invariant.py tests/test_missing_grammar_not_analyzed.py tests/test_treesitter_parser.py tests/test_c_cpp_language.py tests/test_c_cpp_security_rules.py tests/test_experimental.py tests/test_js_security.py tests/test_lang_security_rules.py tests/test_tsx_grammar.py tests/test_go005_gitea_regression.py

@@ -103,7 +103,7 @@ class PackagingParityAnalyzer:
             return []
         try:
             text = changelog.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
+        except OSError:
             return []
 
         match = _CHANGELOG_HEADER.search(text)
@@ -143,7 +143,7 @@ class PackagingParityAnalyzer:
             return []
         try:
             text = readme.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
+        except OSError:
             return []
 
         canonical = identity.version or ""

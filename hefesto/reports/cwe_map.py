@@ -26,13 +26,20 @@ CWE_NAMES: Dict[int, str] = {
         "Improper Neutralization of Special Elements used in an OS Command "
         "('OS Command Injection')"
     ),
+    79: ("Improper Neutralization of Input During Web Page Generation " "('Cross-site Scripting')"),
     89: ("Improper Neutralization of Special Elements used in an SQL Command " "('SQL Injection')"),
     95: (
         "Improper Neutralization of Directives in Dynamically Evaluated Code " "('Eval Injection')"
     ),
+    120: "Buffer Copy without Checking Size of Input ('Classic Buffer Overflow')",
+    134: "Use of Externally-Controlled Format String",
+    242: "Use of Inherently Dangerous Function",
+    295: "Improper Certificate Validation",
+    327: "Use of a Broken or Risky Cryptographic Algorithm",
     396: "Declaration of Catch for Generic Exception",
     502: "Deserialization of Untrusted Data",
     798: "Use of Hard-coded Credentials",
+    843: "Access of Resource Using Incompatible Type ('Type Confusion')",
 }
 
 

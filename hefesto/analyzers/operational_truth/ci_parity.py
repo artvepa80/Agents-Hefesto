@@ -58,6 +58,7 @@ Copyright (c) 2025 Narapa LLC, Miami, Florida
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -75,6 +76,15 @@ _CATEGORY_TO_RULE = {
     "Tool Installation": ("OT-CI-002", AnalysisIssueSeverity.LOW),
     "Flake8 Config": ("OT-CI-003", AnalysisIssueSeverity.HIGH),
 }
+
+
+def _running_in_ci() -> bool:
+    """True inside a CI job (``CI=true`` or ``GITHUB_ACTIONS=true``).
+
+    There the "local" Python and tools are the runner's, so comparing them
+    with the CI config describes the runner, not the repository.
+    """
+    return any(os.getenv(name, "").strip().lower() == "true" for name in ("CI", "GITHUB_ACTIONS"))
 
 
 class CiParityAnalyzer:
@@ -98,11 +108,16 @@ class CiParityAnalyzer:
             return []
 
         parity_issues: list = []
+        # The Python version and tool checks describe the machine running the
+        # analysis. Inside CI that machine is the runner (OT-CI-001, OT-CI-002
+        # would report the runner), so only the config-to-config check runs.
+        in_ci = _running_in_ci()
         # Cheap checks: parse YAML + read local config, no subprocess.
-        try:
-            parity_issues.extend(checker.check_python_version())
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.debug("check_python_version failed: %s", exc)
+        if not in_ci:
+            try:
+                parity_issues.extend(checker.check_python_version())
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.debug("check_python_version failed: %s", exc)
         try:
             parity_issues.extend(checker.check_flake8_config())
         except Exception as exc:  # pragma: no cover - defensive
@@ -111,7 +126,7 @@ class CiParityAnalyzer:
         # Expensive check: 4 subprocess.run invocations. Only run when
         # a CI workflow exists — otherwise there is nothing to parity
         # against and we would burn ~650ms for zero signal (BP-8).
-        if checker.ci_workflow is not None:
+        if checker.ci_workflow is not None and not in_ci:
             try:
                 parity_issues.extend(checker.check_tool_versions())
             except Exception as exc:  # pragma: no cover - defensive

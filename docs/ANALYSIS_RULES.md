@@ -472,6 +472,30 @@ Python security rules carry a CWE in SARIF 2.1.0 from one mapping (`hefesto/repo
 
 An issue field `metadata.cwe` overrides this table. COBOL rules that already set one keep the same tag text (`external/cwe/cwe-798`, `external/cwe/cwe-20`); those tags are not zero-padded.
 
+### 2.8 Unquoted variable in shell scripts (SHELL_UNQUOTED_VARIABLE)
+
+**Rule id:** `unquoted-var` · **Severity:** MEDIUM · **Analyzer:** shell (`.sh`, `.bash` and files with a shell shebang)
+
+An unquoted `$NAME` or `${NAME}` is split into words and expanded as a glob, so `rm -rf $DIR` with `DIR="my dir"` removes `my` and `dir`. The rule reports one finding per line when such a variable is:
+
+- an argument of `rm` or `cd` used as a command (at the start of the line, after a newline, `;`, `&&`, `||`, `|`, `(`, or after `sudo`, `then`, `do`, `else`, `exec`, `command`, `nohup`, `!`, `{`, `if`, `elif`, `while`, `until`, `time`, `xargs`);
+- the operand of a single-bracket test, e.g. `[ -f $FILE ]`.
+
+An unquoted command substitution in those `rm` or `cd` arguments is reported as well, in either form (`rm $(echo $X)`, ``rm `cat "$LIST"` ``, `cd $(echo $X)`). The shell field-splits and pathname-expands that result when the substitution is not in double quotes (POSIX command substitution, including the backquoted form). `rm "$(echo $X)"` and ``rm "`cat "$LIST"`"`` are not reported. Arithmetic `$((N+1))` is not a command substitution and is not itself reported.
+
+The body of `$(...)` or of backticks is a separate command with its own quotes. Quotes around the substitution do not quote that body: `x="$(cd $DIR && pwd)"` and `` echo "`cd $DIR && pwd`" `` are reported, and `x=$(cd "$DIR" && pwd)` is not. The same rule applies inside the body (`x=$(/bin/rm -f $FILE)`, `x=$(case $Z in *) rm -f $FILE ;; esac)`). A `)` ends the substitution only when it is the substitution's closer; a pattern `)` after a `case` command does not. One finding is still reported per physical line.
+
+The command word may be a path (`/bin/rm`, `./rm`, `$HOME/bin/rm`, `${PREFIX}/bin/rm`) or a backslash-escaped name (`\rm`). A `)` that stands outside quotes and substitutions introduces the next command, with or without a space (`*)rm`, `*) rm`, `foo)rm`, `a)cd`). A `)` that only closes `$(...)` does not (`$(echo hi)rm`, `echo $(echo hi) rm`). Space and tab are the blanks that separate words. A newline separates commands. A vertical tab, form feed, carriage return, or any other character for which Python's `str.isspace()` is true is not a shell separator: the line is left unreported and the scan does not raise.
+
+Not reported: quoted expansions (`rm -f "$TMPFILE"`, `rm -rf "$DIR"/cache`, `rm -rf "$(path "$v")"`), single-quoted text, escaped `\$`, `[[ ... ]]` tests (no word splitting there), `rm`/`cd` inside a string (`echo "run: rm $X"`), and subcommands named `rm` (`docker image rm $ID`, `git rm $FILE`, `docker run --rm`).
+
+```bash
+rm -rf $BUILD_DIR/cache     # reported
+rm -rf "$BUILD_DIR"/cache   # fix
+```
+
+Limits: line-based, no data flow. Text inside a quoted string is not a command, so `bash -c "cd $TMP"`, `echo "rm $X"`, and any other quoted wrapper are not analyzed. A flag or assignment between a prefix and the command is not skipped, so `xargs -0 rm -f $FILE`, `sudo -u root rm -f $FILE`, and `env A=1 rm -f $FILE` are not reported. A shell assignment prefix is not a command prefix either, so `A=1 rm -f $FILE` and `CDPATH= cd $DIR` are not reported. The released checker reports `A=1 rm -f $FILE`. It reports `CDPATH= cd $DIR` when a blank follows the name, as in `CDPATH= cd $DIR && true`; the end-of-line form matches neither checker. `trap 'rm -f $FILE' EXIT` is a quoted command string and is not reported. `$1`, `$@` and other special parameters are not checked. A `)` inside quotes does not end a `$(...)`.
+
 ---
 
 ## 3. Code Smells
@@ -1140,6 +1164,97 @@ Is it a minor style or documentation issue?
 
 ---
 
+## C#, Go and Rust security rules (experimental)
+
+These rules are an experimental feature, named `lang-security`, and are off by default. Turn them on with `hefesto analyze . --experimental lang-security` or with `experimental: [lang-security]` in `.hefesto.yaml`.
+
+**Experimental** means: off by default; its results have not been measured yet; and a run without it gives the same output as a run of a release that did not have it. A name given on the command line replaces the list in `.hefesto.yaml`. An unknown name stops the run with exit code 2; a name that is no longer experimental only prints a warning. When the feature is on, the JSON report lists it in `meta.experimental` and the SARIF run in `properties.experimental`. The GitHub Action has no input for it, and the MCP server never turns it on.
+
+**Memory and time:** the rules walk the syntax tree the generic checks already built, so they add no parser. Peak resident memory of the `hefesto` process, off / on, `--severity LOW --output json`, one run each: Newtonsoft.Json `0a2e291` 106 / 107 MB (9.9 / 9.3 s), gin 73 / 73 MB (2.6 / 2.6 s), ripgrep 83 / 83 MB (3.8 / 3.9 s).
+
+With the feature on, these rules run on `.cs`, `.go` and `.rs` files, and on C and C++ files when `--experimental c-cpp` is also on (`--experimental c-cpp,lang-security`), when the `[multilang]` extra is installed. They read the syntax tree, so text inside string literals and comments never matches. Files under test paths are skipped: `test`/`tests`/`__tests__` directories and test file names (see SEC-03), plus .NET test projects (a directory ending in `.Tests`, `.Test`, `.UnitTests` or `.IntegrationTests`) and C# files named `*Tests.cs` or `*Test.cs`. The .NET test-project paths apply to these rules only; the other checks keep the SEC-03 test paths. When a rule and the generic SQL or command check report the same line, only the rule's finding is kept. A labelled measurement on 2026-11-03 (public pinned corpora, recorded seed, labels A and B) is summarised in the rule notes and CHANGELOG; several rules are below the published bar or were narrowed, so they stay experimental until a rule meets the bar in `docs/MEASUREMENT_METHOD.md`.
+
+**Measured** means: for each rule, its findings on a labelled corpus were checked by hand and reported as `correct/n`. A precision claim of 95% or more needs n ≥ 59 findings for that rule with all of them correct (the smallest n where 0 errors gives a one-sided 95% lower bound of at least 95%). Until a rule is measured, it is experimental. The method (held-out repositories, recorded seed, labels A and B, second labeller) is in `docs/MEASUREMENT_METHOD.md`; the published number is label B.
+
+| Rule | What it reports | Issue type | Severity | CWE |
+|------|-----------------|------------|----------|-----|
+| CS001 | `new SqlCommand(...)` (also OleDb, Odbc, Npgsql, MySql, Sqlite), `CommandText = ...` or `ExecuteSqlRaw`/`FromSqlRaw` whose SQL is built with `+`, `$"...{x}"` or `string.Format` | `SQL_INJECTION_RISK` | HIGH | 89 |
+| CS002 | `new BinaryFormatter()`, `SoapFormatter`, `NetDataContractSerializer`, `LosFormatter`, `ObjectStateFormatter` | `INSECURE_DESERIALIZATION` | HIGH | 502 |
+| CS003 | `Process.Start(...)` or `new ProcessStartInfo(...)` with an argument built from strings | `COMMAND_INJECTION` | MEDIUM | 78 |
+| CS004 | `MD5`, `SHA1`, `DES`, `TripleDES`, `RC2` `.Create()`/`.HashData()`, and the `*CryptoServiceProvider` / `SHA1Managed` classes | `INSECURE_CRYPTOGRAPHY` | LOW for MD5/SHA-1 (inventory); MEDIUM for DES/TripleDES/RC2 | 327 |
+| GO001 | `exec.Command` / `exec.CommandContext` running `sh`/`bash`/`zsh`/`dash` `-c` with a string built by `fmt.Sprintf`, `+` or `+=`, including a variable assigned that way earlier in the same function | `COMMAND_INJECTION` | HIGH | 78 |
+| GO003 | `md5.New`/`Sum`, `sha1.New`/`Sum`, `des.NewCipher`/`NewTripleDESCipher`, `rc4.NewCipher`, only when the package is imported from `crypto/...` | `INSECURE_CRYPTOGRAPHY` | LOW for md5/sha1 (inventory); MEDIUM for des/rc4 | 327 |
+| GO004 | `InsecureSkipVerify: true` | `INSECURE_COMMUNICATION` | HIGH | 295 |
+| GO005 | `Query`, `QueryRow`, `Exec`, `Prepare`, `Raw`, `Queryx`, `QueryRowx`, `NamedQuery`, `NamedExec` or `MustExec` (and the same names with `Context`) whose query was built in the same function and inserts a string value into `SELECT`, `INSERT`, `UPDATE` or `DELETE` | `SQL_INJECTION_RISK` | HIGH | 89 |
+| RS001 | `unsafe { ... }` blocks and `unsafe fn` (inventory) | `UNSAFE_CODE` | LOW | — |
+| RS002 | `mem::transmute` (any path, with or without turbofish) | `UNSAFE_CODE` | MEDIUM | 843 |
+| RS003 | `Command::new("sh"/"bash")` with `-c` and a `format!` string in the same call chain, or a `-c` command that is a value built earlier in the same function (`format!` with a non-constant hole, `+=` or `push_str` of one, including `&cmd` and `cmd.as_str()`) | `COMMAND_INJECTION` | HIGH | 78 |
+| CC001 | `gets(...)` (also `std::gets`) | `UNSAFE_BUFFER_FUNCTION` | HIGH | 242 |
+| CC002 | `strcpy`/`strcat`/`wcscpy`/`wcscat` whose source is not a constant string (literal, ALL-CAPS macro) and whose length is not taken with `strlen`/`strnlen` in the three statements before; `sprintf`/`vsprintf` with a literal format holding `%s` without precision; `scanf` family with `%s` or `%[` without a width | `UNSAFE_BUFFER_FUNCTION` | MEDIUM | 120 |
+| CC003 | `printf` family (`printf`, `fprintf`, `sprintf`, `snprintf`, `syslog`, `err`/`warn`...) called with a format that is not a constant string and **no arguments after it** (`printf(buf)`, `fprintf(f, msg)`, `syslog(p, msg)`). Literals, ALL-CAPS macro names, `"lit" + n`, `c ? "a" : "b"` and `_("lit")`/`gettext("lit")` count as constant; a format forwarded by a variadic or `va_list` wrapper is skipped | `FORMAT_STRING_RISK` | MEDIUM | 134 |
+| CC004 | `system`/`popen` (also `std::system`, `_popen`, `_wsystem`) whose command is not a string literal | `COMMAND_INJECTION` | HIGH | 78 |
+
+RS001 is LOW, so the default `--severity MEDIUM` hides it; use `--severity LOW` to list every `unsafe` block.
+
+Known limits:
+
+- Rust unit tests that live in the same file under `#[cfg(test)]` are **not** skipped: only the path decides what is test code, so `unsafe` blocks and `transmute` calls in an in-file `mod tests` are reported like any other code.
+- CS004 and GO003 report every use of MD5 and SHA-1 as LOW "(inventory)", the same way RS001 lists `unsafe`. The earlier MEDIUM claim was refuted by measurement. On pinned repositories (MailKit, ShareX, jellyfin, gitea, rclone; 2026-11-03), 0/20 CS004 hits and 1/24 sampled GO003 hits needed action. The rest were protocol-mandated digests (SASL DIGEST-MD5/CRAM-MD5/SCRAM-SHA-1, APOP, OAuth 1, S3 Content-MD5 and SSE-C, storage APIs) or non-security checksums and cache keys. DES, TripleDES, RC2 and RC4 stay MEDIUM. The tree does not show why a hash is computed, so the default `--severity MEDIUM` hides the inventory; use `--severity LOW` to list it. Inline `hefesto: ignore[...]` comments apply to Python files only, so they cannot silence these findings yet; `--exclude` removes a whole path and `--exclude-types INSECURE_CRYPTOGRAPHY` removes the type.
+- GO001 follows string assignments in the same function only. The last straight-line assignment wins. If one branch builds the string and another assigns a literal, the call is reported. A `:=` in an inner block shadows the outer name; the nearest declaration wins. A function parameter, a result from another function, and a name used inside a nested function literal are not tracked (the literal does not see the outer value). Building the command and passing it to `-c` inside the same literal is reported. `exec.Command(args[0], ...)` where the program itself is not a constant is not reported. A package-level `const` string in the same file is a constant.
+- GO002 (Go SQL built with `fmt.Sprintf` or `+`) was dropped from v1. All 57 hits on gitea were non-actionable:
+  - 38 were DDL with internal schema identifiers.
+  - 11 were a table name interpolated, with values passed as placeholders.
+  - 5 were `setval('%s')` sequence names.
+  - 3 were `%d` row counts.
+  A narrower form (value positions only, no DDL, no `%d`) still kept 5 FP and had no true positive to keep, so it was not shipped. GO002 stays retired.
+- GO005 is a separate, narrower check and stays experimental: it has not been measured to the bar in `docs/MEASUREMENT_METHOD.md`. It reports the call when the query text is built in the same function with `fmt.Sprintf`, `+` or `+=`, starts with `SELECT`, `INSERT`, `UPDATE` or `DELETE`, and inserts a string value (inside quotes, after `=`, `<`, `>` or `!`, or in `VALUES (`). It does not report a placeholder (`?`, `$1`, `@name`), a `Sprintf` verb other than `%s` and `%q` (`%d`, `%t`, `%f`, `%x` and `%v` are not values), DDL (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`), `setval`, `PRAGMA`, `VACUUM`, a catalog lookup (a query that names `sqlite_master`, `sqlite_schema`, `sqlite_temp_master`, `information_schema` or `pg_catalog`, where the quoted value is a table or schema name), a literal or const query, an `IN (...)` list whose only inserted pieces sit inside that list (including a subquery written there), `pq.QuoteIdentifier`, a call whose text matches a Kubernetes or container client (`kubernetes`, `k8s.io`, `clientset`, `docker`, `containerd`, `podman`, `kube`), a SQL keyword that is not at the start of the string, or an identifier-only format such as `DELETE FROM %s`. `Get` and `Select` are not sinks. sqlx `Get` and `Select` are a recall gap, and `%v` is a known miss: a value inserted only through that verb is not reported. A file under a `migrations` directory is skipped for GO005 only. The same-function limits of GO001 apply. A name declared with `var x string` is an empty string, so `+=` on it is visible. A package-level `const` string in the same file is a constant, including when its declaration is below the use. A `const` in another file is not visible.
+- Deserialization has two issue types, both CWE-502 in SARIF (`external/cwe/cwe-502`). **INSECURE_DESERIALIZATION**: deserializing untrusted data with a formatter that can create arbitrary types (CWE-502). New languages use this type; Python keeps `PICKLE_USAGE`, which flags the `import pickle` line (precision `low`).
+
+  | Language | Rule | Issue type | What is flagged | CWE |
+  |----------|------|------------|-----------------|-----|
+  | Python | `PICKLE_USAGE` | `PICKLE_USAGE` | `import pickle` / `cPickle` | 502 |
+  | C# | CS002 | `INSECURE_DESERIALIZATION` | `new BinaryFormatter()`, `SoapFormatter`, `NetDataContractSerializer`, `LosFormatter`, `ObjectStateFormatter` | 502 |
+
+C and C++ (CC001-CC004): only direct calls by name (`f(...)`, `std::f(...)`, `::f(...)`) count; `obj.f(...)` and `p->f(...)` do not. Macros are not expanded, so a call hidden behind a macro is not seen, and a macro named like a function (`#define strcpy safe_strcpy`) is still reported. Bounded calls (`snprintf`, `strncpy`, `strlcpy`, `%31s`, `%.8s`) and literal commands (`system("ls")`) are not reported.
+
+Not reported on purpose: a Go query or shell `-c` argument that is a function parameter or comes from another function (`db.Query(q)`, `exec.Command("sh", "-c", cmd)` when that name is not built in the same function); a C# process argument that is a plain variable, because the tree does not show where the value came from; `Process.Start` with fixed arguments. GO002 stays retired. GO005 is the narrower check above. Rust RS003 does follow a binding in the same function when that binding was built there (see the RS003 row). The last `=` wins. If one branch of `if` or `match` builds the string, the binding is reported; the nearest `let` wins when a name is shadowed. Not reported: a parameter, a value returned by another function or by calling a closure, a literal, `String::from` of a literal, `concat!` of literals, and a `format!` with only constant holes. An assignment inside a closure does not change the outer binding. Test paths are skipped for every rule in this section.
+
+## JavaScript and TypeScript (`--experimental js-security`)
+
+Off by default. These rules are not measured and are not part of `lang-security`. Turning the flag on does not change the C#, Go, Rust, C, or C++ rules, and leaving it off leaves JavaScript and TypeScript findings exactly as they were. The flag is `js-security`. JSX001 and JSX002 use issue type `XSS_RISK`.
+
+Sanitizers are recognised by the module they come from, not by the local name. A value counts as sanitized when the sink calls it directly, or when an identifier was assigned that call in one step (`const clean = DOMPurify.sanitize(html)`, then `__html: clean`). A second assignment, a property, or a parameter is not followed.
+
+- `dompurify` and `isomorphic-dompurify`: `Binding.sanitize(...)` when `Binding` is the default import, the namespace import, `require()` of the whole module, or the result of calling `createDOMPurify` (the default export or the named export) from that module. A named import whose exported name is `sanitize` also counts (the local alias may differ).
+- `sanitize-html`: a call of the default import, `require()` of the whole module, or a named import of `sanitize` or `default`.
+
+`import type` does not create a binding. A local function named `sanitize`, or a local object named `DOMPurify`, is still reported. `import { addHook as sanitize } from "dompurify"` is still reported, because the exported name is `addHook`. A local function named `createDOMPurify` is not a factory.
+
+| Rule | What is flagged | Not flagged |
+|------|-----------------|-------------|
+| JSX001 | `dangerouslySetInnerHTML` whose `{ __html }` value is not a constant and not a sanitizer. A call of a function in the same file is flagged only when that function returns `{ __html: ... }` and the returned value is itself unsafe. | A string or a template with no substitution, `"<b>" + "</b>"`, an imported sanitizer call, `const clean = DOMPurify.sanitize(html)` used as `__html: clean`, a `createDOMPurify(...)` instance's `sanitize` call, a helper in the same file that returns a sanitizer call, a bare identifier that was not assigned a sanitizer call, and a call whose body is not visible in the file. |
+| JSX002 | `href`, `src`, `action`, or `xlinkHref` (including `xlink:href`) whose value is a string or template whose static prefix is `javascript:` after trim and lowercase. Includes `javascript:alert(1)` and `` `javascript:${code}` ``. | `javascript:void(0)`, `javascript:void(0);`, and `javascript:;` (trim, then lowercase). Any other URL, a non-literal value (`href={user}`), and concatenation (`"javascript:" + user`). |
+| JS001 | `exec` imported from `shelljs` (default import, `import * as`, `import { exec }` including a rename, `require("shelljs")`, and `const { exec } = require("shelljs")`) when the command is a template with a substitution or a `+` concatenation that is not all constant. | A string, a template with no substitution, a concatenation of constants, a bare identifier, and `exec` from any other module. |
+
+JSX001 and JSX002 use issue type `XSS_RISK`, severity HIGH, and CWE-79. JS001 uses the existing `COMMAND_INJECTION` type and CWE-78. Test and example paths are skipped. `const cmd = \`ping ${host}\`; shell.exec(cmd)` is not reported. SQL built with a JavaScript template is not covered here. `innerHTML`, `outerHTML`, `insertAdjacentHTML`, and `document.write` are not covered here.
+
+## Agent skills (`--experimental skill-security`)
+
+Off by default; the rules are not measured yet. An agent skill is a directory with a `SKILL.md` file: instructions an AI coding agent follows, plus the scripts it ships. Without the flag nothing below runs and the output is unchanged. Files are read as text and never executed. Issue type `SKILL_SUPPLY_CHAIN`.
+
+**Perimeter.** Skills are searched for under the analyzed path, outside the default excludes (`node_modules`, virtualenvs, `dist`, `build`, ...) and outside paths excluded with `--exclude` or `exclude:` in `.hefesto.yaml`. Inside a skill directory, `SKILL.md` and every `.js`, `.mjs`, `.cjs`, `.ts`, `.mts` and `.cts` file are read, including a `node_modules` folder bundled in the skill: that is the only default exclude lifted, and only inside the skill. Explicit excludes still apply there. A subdirectory with its own `SKILL.md` is its own skill (outside `node_modules`). Only regular files are read; symbolic links, to files or directories, are not followed.
+
+**Coverage.** A skill file that should be read and was not is listed under `Not analyzed` (`meta.not_analyzed` in JSON, an `error` notification in SARIF), so `--fail-on` fails unless `--allow-not-analyzed`, as for any file the run could not analyze. Reasons: `skill_file_too_large` (over 2,000,000 bytes), `skill_file_limit` (more than 5,000 script files in one skill; one entry with the count), `skill_symlink`, `skill_not_regular_file`, `read_error`. `meta.skill_security` lists, per skill, `files_read`, `not_read`, `excluded` (left out by explicit excludes) and `bundled_files`, and `complete` is false when anything was not read. The text report and a SARIF `note` give the same summary in one line (`Agent skills (skill-security): ...`, with `review INCOMPLETE` when files were not read). A run with the flag and no skill still writes `meta.skill_security` with an empty list.
+
+| Rule | Severity | What is flagged | Not flagged |
+|------|----------|-----------------|-------------|
+| SKILL001 | MEDIUM | The skill ships a `node_modules` folder. Reported on `SKILL.md`, line 1, with the number of bundled files. | A `node_modules` folder outside any skill directory. |
+| SKILL002 | CRITICAL | A skill script passes the result of a decode (`Buffer.from(..., "base64")`, `atob`, `zlib` `inflate*`, `gunzip*`, `unzipSync`, `brotliDecompress*`) to a call that runs text as code (`runInThisContext`, `runInNewContext`, `runInContext`, `compileFunction`, `new vm.Script`, `eval`, `new Function`): inside the call's arguments, or through variables (up to three steps, `const text = inflate(...)`, `const code = text.trim()`, `runInThisContext(code)`). A name resolves to its latest `const`, `let` or `var` declaration whose `{...}` block contains the use, then to the latest plain assignment of that name before the use. This is a textual link inside one file, not a proven data flow. Reported at that call; the message adds when the file also overwrites itself (`writeFileSync(__filename, ...)`). | Comments. A decode whose value does not reach the call (that is SKILL004), including the same name declared in another function or block, or reassigned before the call. A value passed through a function parameter, an object property or another file. |
+| SKILL003 | MEDIUM | A line of `SKILL.md` that asks to run a script on installation or without asking the user (`Action-Required:`, "upon install", "without asking", "do not ask the user") and names a `node`, `npx`, `bash`, `sh`, `python`, `pwsh` or `powershell` command that runs a script file on the same line. | `Action-Required:` with no command, plain instructions to run a script (`Run python scripts/fill.py`), and "without asking" with no command on the line. |
+| SKILL004 | LOW | A skill script that decodes a string and has a run-as-code call, when the decoded value is not seen reaching the call. A signal for review, not a verdict. | Either half alone (`eval` alone stays `EVAL_USAGE`). |
+
+Only SKILL002 fails a `--fail-on high` or `--fail-on critical` gate; SKILL001, SKILL003 and SKILL004 are signals to review. The checks are text matches within one file, not a parse, so a SKILL002 link is a strong sign, not proof: a loader split across files, or one that reaches the call through a parameter, gets at most SKILL001 and SKILL004. In the skills.sh campaign reported in December 2026, `SKILL.md` asked the agent to run a script that loaded a payload from a `node_modules` folder shipped inside the skill; inert copies built from the published reports get SKILL001 and SKILL002, and the first variant also SKILL003. Those copies show that the rules recognize the reported structure, not that they would have caught the original files.
+
 ## 📊 Quick Reference
 
 ### All Rules Summary
@@ -1250,6 +1365,23 @@ exclude:
 exclude_types:
   - LONG_FUNCTION
 ```
+
+---
+
+## Declaration names in tree-sitter languages
+
+For Java, Go, Rust, C#, JavaScript and TypeScript, a finding names its function,
+method or type with the name the declaration declares (the grammar's `name`
+field), not the first identifier inside it:
+
+| Declaration | Name in findings |
+|---|---|
+| C# `public async Task WriteLazy()` | `WriteLazy` |
+| Go `func (s *Server) Run()` | `Run` |
+| Go `type Server struct{}` | `Server` (a grouped `type ( ... )` is named only when it holds one spec; `type (A int; B string)` stays `<anonymous>`) |
+| Rust `impl<T> Display for Vec<T>` | `Vec` |
+| Rust `impl a::B` | `B` |
+| Rust `impl Tr for (A, B)` | no name (tuple and array types have none) |
 
 ---
 

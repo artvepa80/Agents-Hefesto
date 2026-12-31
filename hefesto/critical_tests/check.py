@@ -39,12 +39,25 @@ class CriticalTestFinding:
     head_path: Optional[str]
 
 
+@dataclass(frozen=True)
+class ParseFailure:
+    """A mapped test file that could not be parsed, so its tests were not compared."""
+
+    base_path: str
+    head_path: Optional[str]
+    side: str  # "base" or "head"
+    message: str
+    entry_ids: Tuple[str, ...]  # entries that list a test in this file
+
+
 @dataclass
 class CheckResult:
     base_sha: str
     head_ref: str
     findings: List[CriticalTestFinding] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    # The same failures as ``errors``, with the side that failed.
+    parse_failures: List[ParseFailure] = field(default_factory=list)
 
 
 def _owners_by_test(refs: List[Tuple[str, str]]) -> Dict[str, List[str]]:
@@ -111,6 +124,8 @@ def _check_pair(
         test_changes = compare_tests(base_source, head_source, qualnames)
     except SourceParseError as exc:
         result.errors.append(f"{base_path}: {exc}")
+        owners = tuple(dict.fromkeys(entry_id for entry_id, _ in refs))
+        result.parse_failures.append(ParseFailure(base_path, head_path, exc.side, str(exc), owners))
         return
     result.findings.extend(_findings_for_file(test_changes, refs, entries, base_path, head_path))
 
@@ -141,4 +156,4 @@ def check_critical_tests(
     return result
 
 
-__all__ = ["CheckResult", "CriticalTestFinding", "check_critical_tests"]
+__all__ = ["CheckResult", "CriticalTestFinding", "ParseFailure", "check_critical_tests"]

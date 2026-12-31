@@ -268,3 +268,27 @@ def test_unparsable_source_raises():
         compare_tests(BASE, "def test_owner_only(:\n", ["test_owner_only"])
     with pytest.raises(SourceParseError, match="base"):
         compare_tests("def (", BASE, ["test_owner_only"])
+
+
+def test_many_mapped_tests_in_one_file():
+    count = 3000
+    base = "".join(f"def test_{i}():\n    assert {i} == {i}\n\n" for i in range(count))
+    head = "".join(f"def test_{i}():\n    assert {i} == {i}\n\n" for i in range(0, count, 2))
+    changes = compare_tests(base, head, [f"test_{i}" for i in range(count)])
+    assert [c.test for c in changes] == [f"test_{i}" for i in range(1, count, 2)]
+    assert {c.kind for c in changes} == {DELETED}
+
+
+def test_each_scope_is_indexed_once_per_comparison(monkeypatch):
+    from hefesto.critical_tests import comparator
+
+    calls = []
+    original = comparator._defs_by_name
+    monkeypatch.setattr(
+        comparator, "_defs_by_name", lambda scope: calls.append(scope) or original(scope)
+    )
+    base = "".join(f"def test_{i}():\n    assert ok({i})\n\n" for i in range(50))
+    head = base.replace("assert ok(7)", "pass")
+    changes = compare_tests(base, head, [f"test_{i}" for i in range(50)])
+    assert kinds(changes) == [(TRIVIALIZED, "test_7")]
+    assert len(calls) == 2  # the base module and the head module, once each

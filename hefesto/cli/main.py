@@ -296,6 +296,16 @@ def _load_project_config(paths, config_path, option_names):
     ),
 )
 @click.option(
+    "--experimental",
+    default=None,
+    metavar="NAMES",
+    help=(
+        "Comma-separated experimental features to turn on "
+        "(known: c-cpp, js-security, lang-security, skill-security). "
+        "Off by default; their results are not measured yet."
+    ),
+)
+@click.option(
     "--include-vendored",
     is_flag=True,
     help=(
@@ -350,6 +360,18 @@ def _load_project_config(paths, config_path, option_names):
 )
 @click.option("--enrich-cache-ttl", type=int, default=300, help="Enrichment cache TTL in seconds")
 @click.option("--enrich-cache-max", type=int, default=500, help="Enrichment cache max entries")
+@click.option(
+    "--enrich-min-severity",
+    type=click.Choice(["LOW", "MEDIUM", "HIGH", "CRITICAL"], case_sensitive=False),
+    default="MEDIUM",
+    help="Only enrich findings at or above this severity (default: MEDIUM)",
+)
+@click.option(
+    "--enrich-max-findings",
+    type=click.IntRange(min=0),
+    default=50,
+    help="Enrich at most this many findings per run, highest severity first (default: 50)",
+)
 @_with_project_config
 def analyze(
     paths: Tuple[str, ...],
@@ -367,6 +389,7 @@ def analyze(
     copybook_paths: Tuple[str, ...],
     lineage: bool,
     include_vendored: bool,
+    experimental: Optional[str],
     enable_memory_budget_gate: bool,
     include_third_party: bool,
     include_generated: bool,
@@ -379,6 +402,8 @@ def analyze(
     enrich_timeout: int,
     enrich_cache_ttl: int,
     enrich_cache_max: int,
+    enrich_min_severity: str,
+    enrich_max_findings: int,
 ):
     """
     Analyze code files or directories.
@@ -427,12 +452,21 @@ def analyze(
     )
 
     try:
-        engine = _setup_analyzer_engine(severity, quiet, json_mode, scope_config, enrich_config)
+        engine = _setup_analyzer_engine(
+            severity,
+            quiet,
+            json_mode,
+            scope_config,
+            enrich_config,
+            enrich_min_severity=enrich_min_severity.upper(),
+            enrich_max_findings=enrich_max_findings,
+        )
         if not engine:
             _exit(1)
         if copybook_paths and hasattr(engine, "set_copybook_paths"):
             engine.set_copybook_paths(list(copybook_paths))
         _enable_lineage(engine, lineage, output)
+        _enable_experimental(engine, experimental)
         if include_vendored and hasattr(engine, "set_include_vendored"):
             engine.set_include_vendored(True)
 
@@ -776,7 +810,25 @@ def check_test_contradictions(test_directory: str):
     is_flag=True,
     help="Exit 1 when the diff adds a `# hefesto: ignore[TYPE] reason` comment",
 )
-def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_suppressions):
+@click.option(
+    "--critical-tests-advisory",
+    is_flag=True,
+    help=(
+        "Report critical_tests results without failing the run, even when a"
+        " `block` entry is affected"
+    ),
+)
+def pr_review(
+    project_root,
+    base,
+    head,
+    strict,
+    post,
+    repo,
+    pr,
+    fail_on_new_suppressions,
+    critical_tests_advisory,
+):
     """Generate a Hefesto PR review for the current diff.
 
     Default output is JSON on stdout, suitable for piping into the
@@ -785,6 +837,11 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
     (convenience mode for small repos; use the workflow template in
     production so reruns don't duplicate comments).
 
+    With a `critical_tests` section in `.hefesto.yaml` (read from the base
+    commit), the JSON gains a `critical_tests` key and the run exits 1 when a
+    `block` entry's test is deleted, skipped or emptied, or the policy is
+    weakened; `--critical-tests-advisory` reports without failing.
+
     Examples:
         hefesto pr-review                                  # JSON to stdout
         hefesto pr-review --strict                         # file-level findings too
@@ -792,29 +849,44 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
         hefesto pr-review --post --pr 42 --repo owner/name # convenience post
     """
     import json
+
+    result = _run_pr_review(project_root, base, head, strict, critical_tests_advisory)
+    if result is None:
+        _exit(1)
+        return
+
+    _echo_new_suppressions(result.new_suppressions)
+    _echo_critical_tests(result.critical_tests)
+    if not post:
+        click.echo(json.dumps(result.to_dict(), indent=2))
+    elif not _post_pr_review(result, project_root, repo, pr):
+        _exit(1)
+        return
+    if _pr_review_gate_failed(result, fail_on_new_suppressions):
+        _exit(1)
+
+
+def _run_pr_review(project_root, base, head, strict, critical_tests_advisory):
+    """Run the review; None, with git's error on stderr, when a git step fails."""
     from pathlib import Path
 
     from hefesto.pr_review.orchestrator import run_pr_review
 
     try:
-        result = run_pr_review(
+        return run_pr_review(
             Path(project_root),
             base=base,
             head=head,
             strict=strict,
+            critical_tests_advisory=critical_tests_advisory,
         )
     except RuntimeError as exc:
         click.echo(f"hefesto pr-review: {exc}", err=True)
-        _exit(1)
-        return
+        return None
 
-    _echo_new_suppressions(result.new_suppressions)
-    if not post:
-        click.echo(json.dumps(result.to_dict(), indent=2))
-        if fail_on_new_suppressions and result.new_suppressions:
-            _exit(1)
-        return
 
+def _post_pr_review(result, project_root, repo, pr):
+    """Post the findings through ``gh`` (``--post``); False when the run must exit 1."""
     from hefesto.pr_review.post import detect_repo_and_pr, post_findings
 
     if repo is None or pr is None:
@@ -828,16 +900,14 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
             "(or must be detectable via gh)",
             err=True,
         )
-        _exit(1)
-        return
+        return False
 
     if not result.head_sha:
         click.echo(
             "hefesto pr-review --post: could not resolve head SHA for commit_id",
             err=True,
         )
-        _exit(1)
-        return
+        return False
 
     counters = post_findings(
         repo=repo,
@@ -849,10 +919,14 @@ def pr_review(project_root, base, head, strict, post, repo, pr, fail_on_new_supp
         f"Posted {counters['posted']} comment(s) "
         f"({counters['failed']} failed, {counters['skipped_no_hunk']} skipped)"
     )
-    if counters["failed"] > 0:
-        _exit(1)
+    return counters["failed"] == 0
+
+
+def _pr_review_gate_failed(result, fail_on_new_suppressions):
+    """True when new suppressions (with the flag) or the critical_tests guard fail the run."""
     if fail_on_new_suppressions and result.new_suppressions:
-        _exit(1)
+        return True
+    return result.critical_tests_block
 
 
 @cli.command()
@@ -972,17 +1046,17 @@ def _is_hefesto_repo(repo_root) -> bool:
 
 @cli.group()
 def telemetry_cmd() -> None:
-    """Anonymous usage telemetry (on by default)."""
+    """Pseudonymous usage telemetry (on by default)."""
 
 
 @telemetry_cmd.command("disable")
 def telemetry_disable() -> None:
-    """Stop anonymous usage telemetry on this machine."""
+    """Stop pseudonymous usage telemetry on this machine."""
     from hefesto.telemetry.client import disable
 
     disable()
     click.echo(
-        "Anonymous telemetry is off on this machine. "
+        "Pseudonymous telemetry is off on this machine. "
         "Turn it back on by deleting ~/.hefesto/telemetry_disabled."
     )
 
@@ -1054,7 +1128,7 @@ def _install_hook(repo_root, hook_name, force, use_repo_templates, hooks_dir) ->
             if dest_hook.read_bytes() == content:
                 click.echo(f"{hook_name}: already up to date.")
                 return "current"
-        except Exception:
+        except OSError:
             pass
         click.echo(f"{hook_name}: already exists at {dest_hook}. Use --force to overwrite.")
         return "skipped"
@@ -1102,6 +1176,21 @@ def _mount_iris_ingest(app):
         pass  # IRIS not installed — skip silently
 
 
+def _enable_experimental(engine, experimental: Optional[str]) -> None:
+    """``--experimental``: unknown names exit 2; graduated names only warn."""
+    from hefesto.core.experimental import ExperimentalError, parse
+
+    try:
+        enabled, warnings = parse(experimental)
+    except ExperimentalError as exc:
+        click.echo(f"Error: --experimental: {exc}", err=True)
+        _exit(2)
+        return
+    for text in warnings:
+        click.echo(f"Warning: --experimental: {text}", err=True)
+    engine.experimental = enabled
+
+
 def _enable_lineage(engine, lineage: bool, output: str) -> None:
     """``--lineage``: JSON only; with another --output it warns and is ignored."""
     if not lineage:
@@ -1122,11 +1211,20 @@ def _lineage_section(engine):
     return engine.cobol_lineage()
 
 
-def _setup_analyzer_engine(severity, quiet, json_mode=False, scope_config=None, enrich_config=None):
+def _setup_analyzer_engine(
+    severity,
+    quiet,
+    json_mode=False,
+    scope_config=None,
+    enrich_config=None,
+    enrich_min_severity="MEDIUM",
+    enrich_max_findings=50,
+):
     from hefesto.analyzers import (
         BestPracticesAnalyzer,
         CodeSmellAnalyzer,
         ComplexityAnalyzer,
+        JsSecurityAnalyzer,
         NarrowSemanticAnalyzer,
         SecurityAnalyzer,
     )
@@ -1147,6 +1245,8 @@ def _setup_analyzer_engine(severity, quiet, json_mode=False, scope_config=None, 
             scope_config=scope_config,
             enrich_config=enrich_config,
             quiet=quiet,
+            enrich_min_severity=enrich_min_severity,
+            enrich_max_findings=enrich_max_findings,
         )
 
         # Register all analyzers
@@ -1163,6 +1263,9 @@ def _setup_analyzer_engine(severity, quiet, json_mode=False, scope_config=None, 
         # Phase 4: Narrow Semantic checks (Python-only)
         engine.register_analyzer(NarrowSemanticAnalyzer())
 
+        # Experimental JavaScript and TypeScript rules (off unless js-security).
+        engine.register_analyzer(JsSecurityAnalyzer())
+
         # Phase 1a: Operational Truth (project-level analyzers)
         # Phase 1b: CiParityAnalyzer adapts validators/ci_parity into the pipeline
         from hefesto.analyzers.operational_truth import (
@@ -1178,6 +1281,11 @@ def _setup_analyzer_engine(severity, quiet, json_mode=False, scope_config=None, 
         engine.register_project_analyzer(PackagingParityAnalyzer())
         engine.register_project_analyzer(InstallArtifactParityAnalyzer())
         engine.register_project_analyzer(CiParityAnalyzer())
+
+        # Experimental agent skill rules (off unless skill-security).
+        from hefesto.analyzers.skill_security import SkillSecurityAnalyzer
+
+        engine.register_project_analyzer(SkillSecurityAnalyzer())
 
         return engine
     except Exception as e:
@@ -1269,6 +1377,79 @@ def _echo_new_suppressions(new_suppressions):
         types = ", ".join(item.get("types") or [])
         problem = f" (malformed: {item['problem']})" if item.get("problem") else ""
         click.echo(f"  {item['file']}:{item['line']} [{types}] {item['reason']}{problem}", err=True)
+
+
+def _critical_tests_lines(section):
+    """One stderr line per critical_tests finding, policy change and error."""
+    lines = []
+    for item in section["findings"]:
+        tag = "BLOCK" if item["blocks"] else "warn"
+        entries = ", ".join(entry["id"] for entry in item["entries"])
+        lines.append(f"  {tag:<5} {item['nodeid']} {item['rule_id']} [{entries}]: {item['detail']}")
+    for item in section["policy_changes"]:
+        tag = (
+            "BLOCK"
+            if item["blocks"]
+            else ("info" if item["rule_id"].endswith("MIGRATED") else "warn")
+        )
+        entry = item["entry_id"] or "-"
+        lines.append(f"  {tag:<5} {item['rule_id']} {item['kind']} [{entry}]: {item['detail']}")
+    for item in section["errors"]:
+        tag = "BLOCK" if item["blocks"] else "error"
+        lines.append(f"  {tag:<5} {item['path'] or '-'} ({item['side']}): {item['message']}")
+    return lines
+
+
+_CRITICAL_TESTS_COUNTS = (
+    ("findings", "finding"),
+    ("policy_changes", "policy change"),
+    ("errors", "error"),
+)
+
+
+def _critical_tests_header(section):
+    if not section["enforced"]:
+        reason = section["notes"][0] if section["notes"] else "the base policy cannot be read"
+        return f"Critical tests: not enforced ({reason})"
+    parts = [
+        f"{len(section[key])} {word}" + ("" if len(section[key]) == 1 else "s")
+        for key, word in _CRITICAL_TESTS_COUNTS
+        if section[key]
+    ]
+    where = f"{section['policy_path']} at {section['policy_ref'][:12]}"
+    return f"Critical tests ({where}): {', '.join(parts) or 'no changes'}"
+
+
+def _critical_tests_footer(section):
+    if not section["blocking"]:
+        return None
+    if section["advisory"]:
+        return "Critical tests: would block; --critical-tests-advisory keeps the exit code"
+    return "Critical tests: blocking (exit 1)"
+
+
+def _one_line(text):
+    """``text`` with control characters escaped, so a value cannot start a log line.
+
+    A head config's error text reaches stderr; a raw newline there could start
+    a line that CI reads as a command (``::error::`` on GitHub Actions).
+    """
+    if text.isprintable():
+        return text
+    return "".join(
+        ch if ch.isprintable() else ch.encode("unicode_escape", "backslashreplace").decode("ascii")
+        for ch in text
+    )
+
+
+def _echo_critical_tests(section):
+    """Summarize the critical_tests guard on stderr (stdout stays JSON)."""
+    if section is None:
+        return
+    footer = _critical_tests_footer(section)
+    lines = [_critical_tests_header(section), *_critical_tests_lines(section)]
+    for line in lines + ([footer] if footer else []):
+        click.echo(_one_line(line), err=True)
 
 
 def _apply_line_suppressions(all_file_results, source_cache):

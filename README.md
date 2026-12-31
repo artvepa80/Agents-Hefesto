@@ -1,5 +1,7 @@
 # HefestoAI — release truth engine for AI-generated code
 
+<!-- mcp-name: io.github.artvepa80/hefestoai -->
+
 **English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 <p align="center">
@@ -35,13 +37,13 @@ jobs:
           sarif: 'true'
 ```
 
-Findings show up under **Security > Code scanning** and as pull request annotations. Public repositories work as shown; private repositories without GitHub Code Security set `upload_sarif: 'false'` (the SARIF file is still written). `@v4` follows every 4.x release, minors included (4.16.0 made a run that analyzes no files fail the gate). For a fixed version, pin `artvepa80/Agents-Hefesto@v4.20.4` or a commit SHA. The Action runs the same formats as `hefesto analyze`: Python plus YAML, Terraform, Shell, Dockerfile, SQL, PowerShell, JSON, TOML, Makefile, Groovy, COBOL, CloudFormation, ARM, Helm and Serverless, plus the drift checks. TypeScript, JavaScript, Java, Go, Rust and C# need the CLI with `pip install "hefesto-ai[multilang]"`.
+Findings show up under **Security > Code scanning** and as pull request annotations. Public repositories work as shown; private repositories without GitHub Code Security set `upload_sarif: 'false'` (the SARIF file is still written). `@v4` follows every 4.x release, minors included (4.16.0 made a run that analyzes no files fail the gate). For a fixed version, pin `artvepa80/Agents-Hefesto@v4.22.0` or a commit SHA. The Action runs the same formats as `hefesto analyze`: Python plus YAML, Terraform, Shell, Dockerfile, SQL, PowerShell, JSON, TOML, Makefile, Groovy, COBOL, CloudFormation, ARM, Helm and Serverless, plus the drift checks. TypeScript, JavaScript, Java, Go, Rust and C# need `multilang: 'true'` in the Action (opt-in) or the CLI with `pip install "hefesto-ai[multilang]"`. C and C++ (experimental) also need `experimental: [c-cpp]` in the repository's `.hefesto.yaml`; the Action has no input for it ([docs/c-cpp.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/c-cpp.md)).
 
 Free and MIT. PRO ($8/mo per user) and OMEGA ($19/mo): [plans](https://hefestoai.narapallc.com/?utm_source=github&utm_medium=readme&utm_campaign=growth_q4_2026&utm_content=pricing_quickstart#pricing).
 
 ---
 
-## Operational Truth Analyzers (v4.20.4)
+## Operational Truth Analyzers (v4.22.0)
 
 These analyzers look for drift between what your project **declares** and what it **does**. They run on every `hefesto analyze`. The problems they look for don't live in any single file, so a per-file linter or security scanner won't report them: they show up only when you compare two files.
 
@@ -50,7 +52,7 @@ These analyzers look for drift between what your project **declares** and what i
 | **Imports vs Deps** | Python imports not declared in `pyproject.toml` or `requirements.txt` | OT-IMPORTS-001 |
 | **Docs vs Entrypoints** | CLI scripts in `[project.scripts]` missing from README | OT-DOCS-001 |
 | **Packaging Parity** | Version mismatch between `pyproject.toml`, CHANGELOG, and README badges | OT-PKG-001/002 |
-| **Install Artifact Parity** | `action.yml` inputs not consumed; `Dockerfile` COPY sources missing | OT-INSTALL-001/002 |
+| **Install Artifact Parity** | `action.yml` inputs not read by any `scripts/action_*.sh`; `Dockerfile` COPY sources missing | OT-INSTALL-001/002 |
 | **CI Config Drift** | Python version or flake8 config mismatch between local and CI workflow | OT-CI-001/002/003 |
 
 ```bash
@@ -131,7 +133,7 @@ steps:
       fail_on: 'CRITICAL'
 ```
 
-`@v4` is a floating tag that follows the whole 4.x line, minor releases included: every v4.x.y release moves it, so the workflow gets fixes without edits, and also behaviour changes such as the 4.16.0 change that makes a run with no analyzed files fail `--fail-on` (exit 1; `--allow-no-files` opts out). If you need exact stability, pin an exact release tag such as `artvepa80/Agents-Hefesto@v4.20.4` (exact tags never move) or a commit SHA, and bump it yourself.
+`@v4` is a floating tag that follows the whole 4.x line, minor releases included: every v4.x.y release moves it, so the workflow gets fixes without edits, and also behaviour changes such as the 4.16.0 change that makes a run with no analyzed files fail `--fail-on` (exit 1; `--allow-no-files` opts out). If you need exact stability, pin an exact release tag such as `artvepa80/Agents-Hefesto@v4.22.0` (exact tags never move) or a commit SHA, and bump it yourself.
 
 With SARIF upload to GitHub code scanning (findings appear under **Security > Code scanning** and as pull request annotations):
 
@@ -168,7 +170,8 @@ The Action is a composite action: it installs HefestoAI from the Action's own ch
 | `sarif_file` | Path of the SARIF file | `hefesto.sarif` |
 | `upload_sarif` | With `sarif: true`, upload the file; `false` only writes it | `true` |
 | `sarif_category` | Code scanning category of the upload | `hefesto` |
-| `telemetry` | Opt-in. Only `1` or `true` enables telemetry: the Action sends one anonymous ping per run and the CLI sends its usage events. Any other value, including the default `0`, sends no telemetry (the CLI still checks pypi.org for a newer version); see [docs/telemetry.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/telemetry.md) | `0` |
+| `multilang` | Opt-in. `true`: installs the `[multilang]` extra, so TypeScript, JavaScript, Java, Go, Rust and C# files are analyzed too (grammars are downloaded on the first run; a file whose grammar cannot be loaded fails `fail_on`) | `false` |
+| `telemetry` | Opt-in. Only `1` or `true` enables telemetry: the Action sends one anonymous ping per run (no id) and the CLI sends its pseudonymous usage events (random install id). Any other value, including the default `0`, sends no telemetry (the CLI still checks pypi.org for a newer version); see [docs/telemetry.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/telemetry.md) | `0` |
 
 **Outputs**:
 
@@ -183,10 +186,11 @@ The Action is a composite action: it installs HefestoAI from the Action's own ch
 
 HefestoAI can run as a pre-commit check or be called by an AI agent over MCP, so risky changes are flagged before merge.
 
-**Add as an MCP server:**
+**Add as a local MCP server:**
 ```bash
-npx @smithery/cli@latest mcp add artvepa80/hefestoai
+uvx hefesto-mcp
 ```
+`HEFESTO_MCP_ROOT` is required (the project directory; not `/` or the home directory). See [Local MCP (stdio)](#local-mcp-stdio).
 
 **Add to Cursor (one click):**
 
@@ -210,22 +214,25 @@ The MCP `analyze` tool (and `POST /api/analyze`) runs the open-source engine (`h
 
 The hosted MCP server is closed-source and operated by Narapa LLC. `server.json` keeps `repository` on this public repository because it contains the open-source `hefesto-ai` engine that `analyze` runs.
 
-## Local MCP (stdio) — unreleased
+## Local MCP (stdio)
 
-The `mcp` extra runs the local engine over stdio. It does not call the hosted service. It is not on PyPI yet. It needs Python 3.11 or newer, the package `requires-python` (the `mcp` dependency requires Python >= 3.10, which every supported Python meets, so the extra has no separate environment marker).
+The `mcp` extra runs the local engine over stdio. It does not call the hosted service. It is on PyPI since hefesto-ai 4.21.0: `pip install "hefesto-ai[mcp]"` or `uvx hefesto-mcp`. The extra requires `mcp>=1.7,<2` and Python 3.11 or newer, the package `requires-python` (the `mcp` dependency requires Python >= 3.10, which every supported Python meets, so the extra has no separate environment marker). `HEFESTO_MCP_ROOT` is required: set it to the project directory the tools may read. That directory must not resolve to `/` or the home directory. A relative path is joined to that directory, not to the process working directory.
 
 ```bash
-pip install "hefesto-ai[mcp] @ git+https://github.com/artvepa80/Agents-Hefesto"
+pip install "hefesto-ai[mcp]"
 ```
 
-Claude Desktop launches it with stdio. `hefesto-mcp` must be on `PATH`. Pass the project directory as `--root` (or set `HEFESTO_MCP_ROOT`). The process refuses to start when that directory resolves to `/` or the home directory. Paths outside it are rejected.
+An MCP client launches it with stdio. Pass the project directory in `HEFESTO_MCP_ROOT` (`--root` still overrides it). Paths outside that directory are rejected.
 
 ```json
 {
   "mcpServers": {
     "hefesto": {
-      "command": "hefesto-mcp",
-      "args": ["--root", "/absolute/path/to/the/project"]
+      "command": "uvx",
+      "args": ["hefesto-mcp"],
+      "env": {
+        "HEFESTO_MCP_ROOT": "/absolute/path/to/the/project"
+      }
     }
   }
 }
@@ -235,7 +242,7 @@ Tools: `analyze_local` (a file or directory inside that root) and `version`. Det
 
 ---
 
-## PR Review (v4.20.4)
+## PR Review (v4.22.0)
 
 Analyze only the code changed in a pull request and post inline comments on the changed lines. Each finding carries a deterministic dedup key, so a workflow can skip findings it has already posted (the deduped template below does this; the simple one does not).
 
@@ -248,7 +255,12 @@ hefesto pr-review --post --pr 42 --repo owner/name
 
 # Include file-level context findings (not just changed lines)
 hefesto pr-review --strict
+
+# Exit 1 if the diff adds a `# hefesto: ignore[TYPE] reason` comment
+hefesto pr-review --fail-on-new-suppressions
 ```
+
+On Python files, `# hefesto: ignore[TYPE] reason` on the line a finding is reported on suppresses that finding, up to HIGH; CRITICAL findings are never suppressed. The reason is required. Several types can be listed (`ignore[A, B] reason`). A directive with no reason, no `[TYPE]`, or no matching finding suppresses nothing and prints a warning. Other languages are not read yet. `hefesto pr-review` includes `new_suppressions` (each suppression comment the diff adds, with its reason). `--fail-on-new-suppressions` exits 1 when the diff adds one.
 
 **How it works:**
 1. Parses `git diff` between base and head (auto-detects `origin/main` or `GITHUB_BASE_REF`)
@@ -281,12 +293,25 @@ See [`examples/github-actions/README.md`](examples/github-actions/README.md) for
 | Go | TreeSitter | Supported¹ |
 | Rust | TreeSitter | Supported¹ |
 | C# | TreeSitter | Supported¹ |
+| C | TreeSitter | Experimental¹ ³ |
+| C++ | TreeSitter | Experimental¹ ³ |
 
 ¹ TreeSitter languages require the `[multilang]` extra:
 `pip install "hefesto-ai[multilang]"`. Without it, files in these
 languages are skipped at parse time and Hefesto emits a stderr warning
 pointing to the install command (also exposed via
 `report.meta.parser_failures` in JSON output).
+
+³ C and C++ are experimental and off by default: turn them on with
+`--experimental c-cpp` (or `experimental: [c-cpp]` in `.hefesto.yaml`). The generic complexity and size checks run on
+them; with `--experimental c-cpp,lang-security` the C/C++ security rules
+CC001-CC004 also run (docs/ANALYSIS_RULES.md). They are not counted in the
+format total below. `.h` headers are read as C unless they contain C++-only
+syntax or sit next to a C++ source with the same name; headers with
+Objective-C syntax (`@interface`, `@class`, ...) are skipped. Details:
+[docs/c-cpp.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/c-cpp.md).
+
+With `--experimental lang-security` and `[multilang]`, these security rules also run: CS001–CS004 (C#), GO001, GO003 and GO004 (Go), and RS001–RS003 (Rust); with `--experimental c-cpp,lang-security`, also CC001–CC004 (C and C++). See [docs/ANALYSIS_RULES.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/ANALYSIS_RULES.md).
 
 ### DevOps & Configuration
 
@@ -313,7 +338,7 @@ pointing to the install command (also exposed via
 | **Helm Charts** | HelmAnalyzer | Kubernetes Security | v4.7.0 | Yes |
 | **Serverless** | ServerlessAnalyzer | Serverless Framework | v4.7.0 | Yes |
 
-**Total**: the package ships analyzers for 22 formats (7 code languages + 11 DevOps formats + 4 Cloud formats). `hefesto analyze` (which the GitHub Action and the pre-push hook call) runs all 22. When a suffix matches more than one format, the precedence table in [docs/design/devops-analyzers-wiring.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/design/devops-analyzers-wiring.md) chooses one analyzer.
+**Total**: the package ships analyzers for 22 formats (7 code languages + 11 DevOps formats + 4 Cloud formats). `hefesto analyze` (which the GitHub Action and the pre-push hook call) runs all 22, plus C and C++ with `--experimental c-cpp` and `[multilang]`. When a suffix matches more than one format, the precedence table in [docs/design/devops-analyzers-wiring.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/design/devops-analyzers-wiring.md) chooses one analyzer.
 
 ² COBOL: all 16 rules are free; no license is needed. The analyzer is regex-based (no full COBOL parser) and reads `.cbl`, `.cob`, `.cobol`, `.cpy` and `.pco` files (lower or upper case), plus `.dcl`, `.copy`, `.cbk` and extension-less files that a scanned program `COPY`s or `EXEC SQL INCLUDE`s and that hold COBOL data definitions (copybooks get only the data rules COBOL004/COBOL008/COBOL009/COBOL016, COBOL007 and COBOL015 for their own nested `COPY`s; the other rules are not applied to them).
 
@@ -333,15 +358,41 @@ pip install "hefesto-ai[multilang]"
 # Optional: Black, for `hefesto analyze --format-check`
 pip install "hefesto-ai[format]"
 
-# Optional, unreleased: local stdio MCP adapter (not on PyPI yet)
-pip install "hefesto-ai[mcp] @ git+https://github.com/artvepa80/Agents-Hefesto"
+# Optional: local stdio MCP adapter (on PyPI since hefesto-ai 4.21.0)
+pip install "hefesto-ai[mcp]"
+
+# or: uvx hefesto-mcp
+# HEFESTO_MCP_ROOT is required (project directory; not / or home).
 ```
 
 `pip install hefesto-ai` installs the FREE tier only. For PRO or OMEGA, Narapa sends you an activation code after purchase, and the activation instructions come with it.
 
+### Upgrading from 4.17 or earlier
+
+```bash
+python3 -m pip install --upgrade hefesto-ai
+hefesto --version   # expect 4.22.0 or newer
+```
+
+HefestoAI 4.22.0 requires Python 3.11 or newer. On Python 3.10, the command above succeeds but stays on 4.20.4; upgrade Python first, or pin `hefesto-ai==4.20.4`.
+
+Changes since 4.17 that can affect existing setups (details in [CHANGELOG.md](CHANGELOG.md)):
+
+- **More files are analyzed.** PowerShell, JSON, TOML, Makefile, Groovy, CloudFormation, ARM, Helm and Serverless files are checked (4.20.0), so a `--fail-on` gate that passed before can fail.
+- **Files that were found but not analyzed fail `--fail-on`** (4.20.1, 4.21.0). Pass `--allow-not-analyzed` (Action: `allow_not_analyzed: 'true'`) to keep the old exit code; such files are still listed.
+- **Telemetry.** Anonymous usage events go to PostHog and are on by default (4.18.0). `hefesto telemetry status` and `clear` were removed. Opt out with `hefesto telemetry disable`, `HEFESTO_TELEMETRY=0` or `DO_NOT_TRACK=1`.
+- **Messages.** For tree-sitter languages (C#, Go, Rust, TypeScript and others), some finding messages and the JSON `function` field now name the declared method or type (4.21.0). Line numbers, rule types and counts are unchanged, but `hefesto pr-review` may post comments again on pull requests it already reviewed.
+
+**GitHub Action pinned to `@v4.17.x`:**
+
+- To keep an exact pin, change it to `artvepa80/Agents-Hefesto@v4.22.0` (or that release's commit SHA). To follow every 4.x release, including minor releases that change behaviour, use `@v4`.
+- Either way, the runner needs `python3` 3.11 or newer. `ubuntu-latest` has it. On `ubuntu-22.04`, add `actions/setup-python` with `python-version: '3.11'` before the Action.
+
+Older than 4.17? Also read the CHANGELOG entries for the releases in between (for example, since 4.16.0 a run that analyzes no files fails `--fail-on`; `--allow-no-files` opts out).
+
 ---
 
-## CLI Reference (v4.20.4)
+## CLI Reference (v4.22.0)
 
 ```bash
 # Analyze code
@@ -356,11 +407,22 @@ hefesto analyze . --no-config                 # ignore .hefesto.yaml
 hefesto analyze src/ --copybook-path ../copylib  # COBOL copybooks outside the scan
 hefesto analyze . --include-vendored  # also analyze vendored/minified JS (skipped by default)
 
+# Analyze COBOL with program lineage in the JSON report (JSON only)
+hefesto analyze . --output json --lineage
+
 # PR review (added in v4.10.0)
 hefesto pr-review                              # JSON to stdout
 hefesto pr-review --base main --head HEAD      # explicit refs
 hefesto pr-review --strict                     # file-level findings too
 hefesto pr-review --post --pr 42 --repo o/r    # post via gh CLI
+hefesto pr-review --fail-on-new-suppressions   # exit 1 if the diff adds a suppression
+
+# Check the installation and dependencies
+hefesto check
+
+# License (PRO/OMEGA): print the export or unset line; nothing is stored
+hefesto activate HFST-XXXX-XXXX-XXXX-XXXX-XXXX
+hefesto deactivate
 
 # Check status
 hefesto status
@@ -465,7 +527,8 @@ analyzer raised an error, or its tree-sitter grammar could not be loaded, for
 example offline, or with an empty or damaged grammar cache) is never dropped silently: the text report lists it
 under "Not analyzed" with the reason, `--output json` has it in
 `meta.not_analyzed` (`path`, `language`, `reason`: `read_error`,
-`analyzer_error` or `grammar_unavailable`, `exception`; a `grammar_unavailable`
+`analyzer_error`, `grammar_unavailable` or `parse_error` (an experimental C/C++
+file where the grammar recovered no declaration), `exception`; a `grammar_unavailable`
 entry also names the `grammar`), SARIF has an `error` notification for it in
 `invocations[0].toolExecutionNotifications`, and a warning goes to stderr (also
 with `--quiet`). With `--fail-on` such a file fails the gate with "Gate failure:
@@ -483,7 +546,7 @@ A file whose grammar could not be loaded counts as not analyzed even when
 every file hit it, so `--fail-on` with `--allow-no-files` (as in the hooks from
 `hefesto install-hooks`) exits 1 offline with an empty grammar cache. The cache
 is per pack version. To fix it, run once with network access, or
-`python -c "import tree_sitter_language_pack as p; p.download(['java','go','rust','csharp','javascript','typescript'])"`,
+`python -c "import tree_sitter_language_pack as p; p.download(['java','go','rust','csharp','c','cpp','javascript','typescript'])"`,
 or pass `--allow-not-analyzed`. A grammar that fails to load is tried once
 per run: later files of that language are reported as not analyzed without
 waiting for the download again.
@@ -500,7 +563,7 @@ Automatic validation before every `git push` in this repository:
 # Install the same hooks and print the plans link (PRO $8/mo, OMEGA $19/mo)
 hefesto init
 
-# Install/update hook (copies scripts/git-hooks/pre-push -> .git/hooks/pre-push)
+# Install/update hooks
 hefesto install-hooks
 
 # Update an existing hook
@@ -515,7 +578,7 @@ The hook runs two gates:
 1. **Security gate** — `hefesto analyze` with `--fail-on CRITICAL --exclude-types VERY_HIGH_COMPLEXITY,LONG_FUNCTION` (blocks security issues, ignores complexity debt)
 2. **Fast lint/test gate** — Black, isort, Flake8, and a minimal test suite
 
-> **Note:** Hooks are local to your machine and not committed to git. Run `hefesto install-hooks` after cloning or whenever `scripts/git-hooks/pre-push` is updated.
+> **Note:** Hooks are local to your machine and not committed to git. Run `hefesto install-hooks` after cloning, or `hefesto install-hooks --force` to replace existing hooks.
 
 ---
 
@@ -589,7 +652,7 @@ jobs:
           category: hefesto
 ```
 
-### GitHub Actions — PR Review with Inline Comments (v4.20.4)
+### GitHub Actions — PR Review with Inline Comments (v4.22.0)
 
 ```yaml
 name: Hefesto PR Review
@@ -626,7 +689,7 @@ jobs:
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/artvepa80/Agents-Hefesto
-    rev: v4.20.4
+    rev: v4.22.0
     hooks:
       - id: hefesto-analyze
 ```
@@ -678,7 +741,7 @@ Put the `hefesto analyze` options you would otherwise repeat on every run in a
 # .hefesto.yaml -- every key is optional and maps to a `hefesto analyze` flag
 severity: MEDIUM            # --severity      LOW | MEDIUM | HIGH | CRITICAL
 fail_on: HIGH               # --fail-on       LOW | MEDIUM | HIGH | CRITICAL
-output: text                # --output        text | json | html
+output: text                # --output        text | json | html | sarif
 exclude:                    # --exclude       list or "a/,b/" string
   - tests/
   - node_modules/
@@ -692,6 +755,11 @@ enable_memory_budget_gate: false  # --enable-memory-budget-gate
 copybook_paths:             # --copybook-path (COBOL copybook directories outside the scan)
   - ../copylib              # relative paths are resolved from this file's directory
 include_vendored: false     # --include-vendored (analyze vendored/minified JavaScript too)
+experimental:               # --experimental (comma-separated; the CLI value replaces this list)
+  - c-cpp                   # C and C++ files (docs/c-cpp.md)
+  - lang-security           # C#, Go, Rust, C and C++ security rules (docs/ANALYSIS_RULES.md)
+  - js-security             # JavaScript and TypeScript rules (docs/ANALYSIS_RULES.md)
+  - skill-security          # agent skill supply-chain rules SKILL001-SKILL004 (docs/ANALYSIS_RULES.md)
 ```
 
 - **Excluded by default:** `.venv/`, `venv/`, `.tox/`, `node_modules/`,
@@ -710,10 +778,11 @@ include_vendored: false     # --include-vendored (analyze vendored/minified Java
   --include-vendored)`; `meta.vendored_skipped` in JSON, a tool notification in
   SARIF).
 
-- **`critical_tests` (preview):** an optional section that maps requirements
-  to pytest tests for the critical-test regression guard. `hefesto analyze`
-  validates it and otherwise ignores it; see
-  [docs/critical-tests.md](docs/critical-tests.md).
+- **`critical_tests`:** an optional section that maps requirements to pytest
+  tests for the critical-test regression guard. `hefesto pr-review` reads it
+  from the base commit, reports deleted, skipped or emptied tests and policy
+  changes, and exits 1 for `block` entries; `hefesto analyze` validates it and
+  otherwise ignores it. See [docs/critical-tests.md](docs/critical-tests.md).
 
 - **`exclude` entries are path segments, not globs.** Each entry matches
   whole path components below the analyzed path (`tests/fixtures/` skips
@@ -776,7 +845,7 @@ The full audit and refactor history are tracked internally in our private repo. 
 
 ## Telemetry
 
-The CLI sends anonymous usage events to PostHog by default (a random id; `analyze` also sends file and issue counts, duration, exit code, version, OS, Python, and ci/docker/dogfood plus pypi or editable — no code, file paths, findings or repository names, and no IP field in the payload). Turn them off with `hefesto telemetry disable`, `HEFESTO_TELEMETRY=0`, or `DO_NOT_TRACK=1`. The GitHub Action sends no usage events unless you set `telemetry: 1`. Separately, `hefesto analyze` asks pypi.org for the latest version (1.5 s timeout, cached for 24 hours). `hefesto telemetry disable` does not stop that check. From 4.20.3 the settings below skip it; 4.20.2 and earlier have no setting to disable it. Details: [docs/telemetry.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/telemetry.md).
+The CLI sends pseudonymous usage events to PostHog by default (a random id; `analyze` also sends file and issue counts, duration, exit code, version, OS, Python, and ci/docker/dogfood plus pypi or editable — no code, file paths, findings or repository names, and no IP field in the payload). Turn them off with `hefesto telemetry disable`, `HEFESTO_TELEMETRY=0`, or `DO_NOT_TRACK=1`. The GitHub Action sends no usage events unless you set `telemetry: 1`. Separately, `hefesto analyze` asks pypi.org for the latest version (1.5 s timeout, cached for 24 hours). `hefesto telemetry disable` does not stop that check. From 4.20.3 the settings below skip it; 4.20.2 and earlier have no setting to disable it. Details: [docs/telemetry.md](https://github.com/artvepa80/Agents-Hefesto/blob/main/docs/telemetry.md).
 
 The PyPI newer-version check is skipped, with no request and no cache write, when `HEFESTO_NO_UPDATE_CHECK` is `1`, `true`, `yes`, or `on`, when `HEFESTO_TELEMETRY` is `0`, `false`, `no`, or `off`, or when `DO_NOT_TRACK` is `1`, `true`, `yes`, or `on`. Usage events stay on by default. The Action's default `telemetry: 0` exports `HEFESTO_TELEMETRY=0`, so that check does not run on runners.
 
