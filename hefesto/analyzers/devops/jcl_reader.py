@@ -372,6 +372,29 @@ def _cataloged_body(stmts: List[Stmt]) -> List[Stmt]:
     return [s for s in stmts if s.op not in ("PROC", "PEND")]
 
 
+def _apply_overrides(proc_steps: List[Step], overrides: List[Tuple[str, DD]]) -> None:
+    """Apply a calling step's ``PROCSTEP.DDNAME`` overrides to the PROC's steps, in order."""
+    for proc_step in proc_steps:
+        for target, dd in overrides:
+            if target == proc_step.name:
+                _override_dd(proc_step, dd)
+
+
+def _override_dd(proc_step: Step, dd: DD) -> None:
+    """Replace the step's DDs named ``dd.name`` with ``dd``, at the first one's place.
+
+    A step with no DD of that name gets ``dd`` appended. A concatenation is
+    replaced as a whole by the one override.
+    """
+    kept = [d for d in proc_step.dds if d.name != dd.name]
+    if len(kept) == len(proc_step.dds):
+        proc_step.dds.append(dd)
+        return
+    index = next(i for i, d in enumerate(proc_step.dds) if d.name == dd.name)
+    kept.insert(index, dd)
+    proc_step.dds = kept
+
+
 _MAX_DEPTH = 15  # JCL allows 15 levels of nested PROCs
 
 
@@ -400,17 +423,7 @@ class _Expander:
                 self.steps.append(ResolvedStep(job, path, step))
                 continue
             inner = _steps(body)
-            for proc_step in inner:
-                for target, dd in step.overrides:
-                    if target != proc_step.name:
-                        continue
-                    kept = [d for d in proc_step.dds if d.name != dd.name]
-                    if len(kept) == len(proc_step.dds):
-                        proc_step.dds.append(dd)
-                    else:
-                        index = next(i for i, d in enumerate(proc_step.dds) if d.name == dd.name)
-                        kept.insert(index, dd)
-                        proc_step.dds = kept
+            _apply_overrides(inner, step.overrides)
             self.expand(job, inner, path, local, stack + (step.proc,))
 
     def _proc(

@@ -6,6 +6,7 @@ from typing import Dict, List
 
 from click.testing import CliRunner
 
+from hefesto.analyzers.devops.jcl_reader import build_model
 from hefesto.cli.main import cli
 
 
@@ -330,6 +331,42 @@ def test_cataloged_proc_is_expanded_and_override_replaces_its_dd(tmp_path):
     ]
     exec_edge = [e for e in lin["edges"] if e["kind"] == "EXEC_PGM"][0]
     assert exec_edge["source_file"] == str(tmp_path / "proc/PAYPROC.prc")
+
+
+def _dds(model, path: str) -> List[tuple]:
+    (resolved,) = [r for r in model.steps if r.path == path]
+    return [(d.name, d.dsn) for d in resolved.step.dds]
+
+
+def test_overrides_replace_in_place_add_new_dds_and_skip_unknown_steps():
+    # z/OS: an override changes the procedure DD of that name; a new name adds a DD.
+    proc = jcl(
+        "//PAYPROC  PROC",
+        "//RUN      EXEC PGM=B",
+        "//IN       DD DSN=PAY.IN,DISP=SHR",
+        "//LOG      DD DSN=PAY.LOG,DISP=SHR",
+        "//OUT      DD DSN=PAY.OUT,DISP=SHR",
+        "//OTHER    EXEC PGM=C",
+        "//X        DD DSN=PAY.X,DISP=SHR",
+        "//         PEND",
+    )
+    job = jcl(
+        JOB,
+        "//CALL1    EXEC PAYPROC",
+        "//RUN.LOG  DD DSN=PAY.LOG2,DISP=SHR",
+        "//RUN.NEW  DD DSN=PAY.NEW,DISP=SHR",
+        "//NOPE.Y   DD DSN=PAY.Y,DISP=SHR",
+        "//OTHER.X  DD DSN=PAY.X2,DISP=SHR",
+    )
+    model = build_model([("proc/PAYPROC.prc", proc), ("a.jcl", job)])
+    assert [r.path for r in model.steps] == ["PAYJOB.CALL1.RUN", "PAYJOB.CALL1.OTHER"]
+    assert _dds(model, "PAYJOB.CALL1.RUN") == [
+        ("IN", "PAY.IN"),
+        ("LOG", "PAY.LOG2"),
+        ("OUT", "PAY.OUT"),
+        ("NEW", "PAY.NEW"),
+    ]
+    assert _dds(model, "PAYJOB.CALL1.OTHER") == [("X", "PAY.X2")]
 
 
 def test_in_stream_proc_and_include(tmp_path):
