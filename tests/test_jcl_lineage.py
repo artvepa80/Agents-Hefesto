@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Dict, List
 
+import pytest
 from click.testing import CliRunner
 
 from hefesto.analyzers.devops.jcl_reader import build_model
@@ -367,6 +368,163 @@ def test_overrides_replace_in_place_add_new_dds_and_skip_unknown_steps():
         ("NEW", "PAY.NEW"),
     ]
     assert _dds(model, "PAYJOB.CALL1.OTHER") == [("X", "PAY.X2")]
+
+
+def _places(model, path: str) -> List[tuple]:
+    (resolved,) = [r for r in model.steps if r.path == path]
+    return [(d.name, d.dsn, Path(d.file).name, d.line) for d in resolved.step.dds]
+
+
+# IBM, z/OS MVS JCL Reference, "Examples of procedures", Example 3: the job and its
+# cataloged procedure WRIT35, with the in-stream data shortened to one line.
+WRIT35 = jcl(
+    "//       PROC",
+    "//PSTEP1 EXEC PGM=WT1,TIME=(,50)",
+    "//DD1    DD   DSNAME=DATA1,DISP=(NEW,DELETE),SPACE=(TRK,(10,2)),",
+    "//        UNIT=3390,VOL=SER=1095",
+    "//DD2    DD   DSNAME=&&WORK,UNIT=SYSDA,SPACE=(CYL,(10,1)),",
+    "//        DISP=(,PASS)",
+    "//PSTEP2 EXEC PGM=WT2,TIME=(,30)",
+    "//DD3    DD   DSNAME=*.PSTEP1.DD2,DISP=(OLD,DELETE)",
+    "//PSTEP3 EXEC PGM=UPDT,TIME=(,45),RD=RNC",
+    "//DD4    DD   SYSOUT=*",
+    "//DD5    DD   DSNAME=DATA3,UNIT=3390,DISP=OLD,",
+    "//        VOLUME=SER=335006",
+    "//DD6    DD   DSNAME=QOUT,UNIT=3390",
+    "//DD7    DD   SYSOUT=H",
+    "//DD8    DD   DSNAME=A.B,DISP=(NEW,CATLG,DELETE),",
+    "//            SPACE=(TRK,(1)),EXPDT=92365,UNIT=SYSDA",
+)
+JOBB = jcl(
+    "//JOBB        JOB  ACCT23,'G. HILL'",
+    "//STEPB       EXEC PROC=WRIT35,COND.PSTEP3=(4,GT,PSTEP1),RD=R",
+    "//PSTEP1.DD1  DD   VOLUME=SER=,UNIT=SYSDA,DISP=(NEW,CATLG)",
+    "//PSTEP1.INDS DD   *",
+    "              (data)",
+    "/*",
+    "//PSTEP2.DD3  DD   DISP=(OLD,KEEP)",
+    "//PSTEP3.DD5  DD   DUMMY",
+    "//PSTEP3.DD6  DD   DSNAME=A.B.C",
+    "//PSTEP3.DD8  DD   EXPDT=",
+)
+
+
+def test_an_override_merges_with_the_proc_dd_as_in_ibm_example_3():
+    # IBM: "The override operation merges the parameters from an overriding statement
+    # with those in the overridden statement." DD1, DD3 and DD8 keep their data sets
+    # (and the PROC line that names them), DUMMY nullifies DD5, DSNAME replaces DD6's
+    # and INDS is added. "DD2, DD4, and DD7 were not modified."
+    model = build_model([("proclib/WRIT35.prc", WRIT35), ("jobb.jcl", JOBB)])
+    assert _places(model, "JOBB.STEPB.PSTEP1") == [
+        ("DD1", "DATA1", "WRIT35.prc", 3),
+        ("DD2", "&&WORK", "WRIT35.prc", 5),
+        ("INDS", None, "jobb.jcl", 4),
+    ]
+    assert _places(model, "JOBB.STEPB.PSTEP2") == [("DD3", "*.PSTEP1.DD2", "WRIT35.prc", 8)]
+    assert _places(model, "JOBB.STEPB.PSTEP3") == [
+        ("DD4", None, "WRIT35.prc", 10),
+        ("DD5", None, "jobb.jcl", 8),
+        ("DD6", "A.B.C", "jobb.jcl", 9),
+        ("DD7", None, "WRIT35.prc", 14),
+        ("DD8", "A.B", "WRIT35.prc", 15),
+    ]
+    (step1,) = [r.step for r in model.steps if r.path == "JOBB.STEPB.PSTEP1"]
+    assert step1.dds[2].data == [(5, "              (data)")]
+
+
+def test_ibm_example_3_lineage_keeps_the_data_sets_the_overrides_do_not_replace(tmp_path):
+    lin = lineage(tmp_path, {"proclib/WRIT35.prc": WRIT35, "jobb.jcl": JOBB})
+    s1, s2, s3 = (
+        f"jcl_step:JOBB.STEPB.{p}@{tmp_path / 'jobb.jcl'}" for p in ("PSTEP1", "PSTEP2", "PSTEP3")
+    )
+    assert edges(lin, "DD_DATASET") == [
+        (s1, "dataset:DATA1", "DD1", ""),
+        (s3, "dataset:A.B", "DD8", ""),
+        (s3, "dataset:A.B.C", "DD6", ""),
+    ]
+    assert unresolved(lin) == [
+        ("DD_DATASET", s1, "&&WORK", "temporary"),
+        ("DD_DATASET", s2, "*.PSTEP1.DD2", "referback"),
+    ]
+    places = {
+        e["dd"]: (Path(e["source_file"]).name, e["line"])
+        for e in lin["edges"]
+        if e["kind"] == "DD_DATASET"
+    }
+    assert places == {"DD1": ("WRIT35.prc", 3), "DD6": ("jobb.jcl", 9), "DD8": ("WRIT35.prc", 15)}
+
+
+# An in-stream PROC whose SYSUT1 concatenates two data sets.
+MIEP = (
+    "//MIEP     PROC",
+    "//ST       EXEC PGM=IDCAMS",
+    "//SYSUT1   DD DSN=NL58.FILE1,DISP=SHR",
+    "//         DD DSN=NL58.FILE2,DISP=SHR",
+    "//SYSIN    DD DSN=NL58.CTL,DISP=SHR",
+    "//         PEND",
+)
+
+
+def _miep_dds(*overrides: str) -> List[tuple]:
+    job = jcl("//NL58JOB  JOB", *MIEP, "//ST1      EXEC MIEP", *overrides)
+    return _dds(build_model([("a.jcl", job)]), "NL58JOB.ST1.ST")
+
+
+@pytest.mark.parametrize(
+    "overrides, sysut1",
+    [
+        ((), ["NL58.FILE1", "NL58.FILE2"]),
+        # "To override the first DD statement in a concatenation, code only one
+        # overriding DD statement."
+        (("//ST.SYSUT1 DD DSN=NL58.FILE3,DISP=SHR",), ["NL58.FILE3", "NL58.FILE2"]),
+        (("//ST.SYSUT1 DD DISP=OLD",), ["NL58.FILE1", "NL58.FILE2"]),
+        # "To leave a concatenated statement unchanged, code its corresponding
+        # overriding DD statement with a blank operand (or parameter) field."
+        (("//ST.SYSUT1 DD", "//         DD DSN=NL58.FILE3,DISP=SHR"), ["NL58.FILE1", "NL58.FILE3"]),
+        # Overriding DDs past the end of the concatenation are added to it.
+        (
+            ("//ST.SYSUT1 DD", "//         DD", "//         DD DSN=NL58.FILE3,DISP=SHR"),
+            ["NL58.FILE1", "NL58.FILE2", "NL58.FILE3"],
+        ),
+    ],
+)
+def test_concatenation_overrides_go_position_by_position(overrides, sysut1):
+    dds = _miep_dds(*overrides)
+    assert [dsn for name, dsn in dds if name == "SYSUT1"] == sysut1
+    assert dds[-1] == ("SYSIN", "NL58.CTL")
+
+
+def test_an_added_concatenation_keeps_every_dd():
+    assert _miep_dds("//ST.SYSLIB DD DSN=NL58.LIB1,DISP=SHR", "//         DD DSN=NL58.LIB2") == [
+        ("SYSUT1", "NL58.FILE1"),
+        ("SYSUT1", "NL58.FILE2"),
+        ("SYSIN", "NL58.CTL"),
+        ("SYSLIB", "NL58.LIB1"),
+        ("SYSLIB", "NL58.LIB2"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "override, sysin",
+    [
+        # Codes where the data comes from: the PROC's data set is replaced or dropped.
+        ("//ST.SYSIN DD DSNAME=NL58.CTL2,DISP=SHR", "NL58.CTL2"),
+        ("//ST.SYSIN DD DSN=NULLFILE", "NULLFILE"),
+        ("//ST.SYSIN DD DSN=,DISP=SHR", None),
+        ("//ST.SYSIN DD DUMMY", None),
+        ("//ST.SYSIN DD SYSOUT=*", None),
+        ("//ST.SYSIN DD PATH='/u/nl58/ctl',PATHOPTS=ORDONLY", None),
+        ("//ST.SYSIN DD DDNAME=MYIN", None),
+        ("//ST.SYSIN DD *", None),
+        ("//ST.SYSIN DD DATA,DLM=$$", None),
+        # Codes none of them: the PROC's data set stays.
+        ("//ST.SYSIN DD DISP=OLD", "NL58.CTL"),
+        ("//ST.SYSIN DD UNIT=SYSDA,VOL=SER=", "NL58.CTL"),
+        ("//ST.SYSIN DD", "NL58.CTL"),
+    ],
+)
+def test_an_override_replaces_the_data_set_only_when_it_codes_one(override, sysin):
+    assert _miep_dds(override)[-1] == ("SYSIN", sysin)
 
 
 def test_in_stream_proc_and_include(tmp_path):
