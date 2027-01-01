@@ -213,6 +213,8 @@ def _skill_not_read_reason(entry: Dict[str, Any]) -> str:
         return "symbolic link inside a skill, not followed by skill-security"
     if reason == "skill_not_regular_file":
         return "not a regular file, not read by skill-security"
+    if reason == "mcp_config_invalid":
+        return "not valid JSON, not read by skill-security"
     return ""
 
 
@@ -358,6 +360,7 @@ class AnalyzerEngine:
         self._not_analyzed: List[Dict[str, Any]] = []
         # ``--experimental skill-security``: what the skill rules read (meta.skill_security)
         self._skill_coverage: List[Dict[str, Any]] = []
+        self._mcp_coverage: List[Dict[str, Any]] = []
         self._skill_security_ran = False
         # First grammar-load failure per language, kept for this engine (one
         # run) only, so an offline or hanging download is tried once per
@@ -1014,7 +1017,7 @@ class AnalyzerEngine:
         An analyzer with an ``exclude_patterns`` attribute gets the run's
         explicit excludes. One with ``not_analyzed`` reports files it should
         have read and did not (``meta.not_analyzed``); one with ``coverage``
-        reports what it read (``meta.skill_security``).
+        and ``mcp_coverage`` reports what it read (``meta.skill_security``).
 
         Individual analyzer failures are logged and skipped — they must not
         break file-level analysis.
@@ -1034,6 +1037,7 @@ class AnalyzerEngine:
             self._not_analyzed.extend(getattr(panalyzer, "not_analyzed", None) or [])
             if getattr(panalyzer, "skill_rules", False):
                 self._skill_coverage.extend(getattr(panalyzer, "coverage", None) or [])
+                self._mcp_coverage.extend(getattr(panalyzer, "mcp_coverage", None) or [])
                 self._skill_security_ran = True
         self._emit_not_analyzed(not_analyzed_before)
         return self._filter_by_severity(issues)
@@ -1481,7 +1485,9 @@ class AnalyzerEngine:
         if self._skill_security_ran:
             meta["skill_security"] = {
                 "skills": list(self._skill_coverage),
-                "complete": all(s.get("not_read", 0) == 0 for s in self._skill_coverage),
+                "mcp_configs": list(self._mcp_coverage),
+                "complete": all(s.get("not_read", 0) == 0 for s in self._skill_coverage)
+                and all(c.get("read") for c in self._mcp_coverage),
             }
 
         # Vendored/minified JavaScript left out of the run (--include-vendored)

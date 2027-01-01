@@ -5,17 +5,19 @@ agent reads and follows, plus any scripts it ships. A malicious skill can hide i
 payload where reviewers and scanners do not look, for example in a ``node_modules``
 folder bundled inside the skill, which a normal analysis skips.
 
-Perimeter. Only directories that contain a ``SKILL.md`` are read. Skills are not
-searched for inside the default excludes (``node_modules``, virtualenvs, ``dist``,
-``build`` ...) or inside paths the user excluded. Inside a skill, the one exception
-to the default excludes is ``node_modules``; explicit user excludes still apply.
-Only regular files are read: symbolic links are not followed. Files are read as
-text and never executed.
+Perimeter. Only directories that contain a ``SKILL.md`` are read, plus every file
+named ``.mcp.json`` (the MCP servers a coding agent starts), with or without a
+skill next to it. Neither is searched for inside the default excludes
+(``node_modules``, virtualenvs, ``dist``, ``build`` ...) or inside paths the user
+excluded. Inside a skill, the one exception to the default excludes is
+``node_modules``; explicit user excludes still apply. Only regular files are read:
+symbolic links are not followed. Files are read as text and never executed.
 
 Coverage. A skill file the rules should read but did not (too large, unreadable,
 a symbolic link, past the per-skill limit) is recorded as not analyzed, so the
 report shows the review as incomplete and ``--fail-on`` fails unless
-``--allow-not-analyzed``. ``coverage`` holds what was read per skill.
+``--allow-not-analyzed``. So is a ``.mcp.json`` that was not read or is not valid
+JSON. ``coverage`` holds what was read per skill, ``mcp_coverage`` per ``.mcp.json``.
 
 Rules:
 
@@ -37,6 +39,11 @@ SKILL003 (MEDIUM)
 SKILL004 (LOW)
     A skill file both decodes a string and runs text as code, but the decoded
     value is not seen reaching the call. A signal for review, not a verdict.
+SKILL005 (MEDIUM)
+    A command in ``SKILL.md`` (code block or code span), or a server of a
+    ``.mcp.json``, installs or runs something with ``npx``, ``uvx``,
+    ``pip install`` or ``git clone`` without a fixed version. See
+    ``unpinned_commands``. No name or version is looked up.
 """
 
 from __future__ import annotations
@@ -45,8 +52,13 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Sequence, Set, Tuple
 
+from hefesto.analyzers.unpinned_commands import (
+    Unpinned,
+    unpinned_in_markdown,
+    unpinned_in_mcp,
+)
 from hefesto.core.analysis_models import (
     AnalysisIssue,
     AnalysisIssueSeverity,
@@ -54,6 +66,7 @@ from hefesto.core.analysis_models import (
 )
 
 SKILL_FILE = "SKILL.md"
+MCP_FILE = ".mcp.json"
 NODE_MODULES = "node_modules"
 
 _JS_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"})
@@ -67,6 +80,7 @@ REASON_TOO_LARGE = "skill_file_too_large"
 REASON_LIMIT = "skill_file_limit"
 REASON_SYMLINK = "skill_symlink"
 REASON_NOT_REGULAR = "skill_not_regular_file"
+REASON_MCP_INVALID = "mcp_config_invalid"
 
 _DECODE = (
     r"(?:\b(?:inflateRawSync|inflateSync|inflateRaw|inflate|gunzipSync|gunzip|unzipSync"
@@ -280,6 +294,43 @@ def check_skill_md(path: Path, text: str) -> Optional[AnalysisIssue]:
     return None
 
 
+def _printable(text: str) -> str:
+    """Text from an untrusted file, safe on one line of a terminal or CI log."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _unpinned_issue(
+    path: Path, line: int, what: str, items: Sequence[Unpinned], text: str
+) -> AnalysisIssue:
+    names = ", ".join(item.package for item in items)
+    return _issue(
+        path,
+        line,
+        "SKILL005",
+        AnalysisIssueSeverity.MEDIUM,
+        _printable(f"{what} {items[0].tool} without a fixed version: {names}"[:300]),
+        "Fix an exact version (pkg@1.2.3 for npx, pkg==1.2.3 for uvx and pip) or, for git, "
+        "a commit or version tag. Without one, each run can fetch different code.",
+        _snippet(text, line),
+    )
+
+
+def check_unpinned_skill(path: Path, text: str) -> List[AnalysisIssue]:
+    """SKILL005 for the commands in ``SKILL.md`` text."""
+    return [
+        _unpinned_issue(path, line, "SKILL.md uses", items, text)
+        for line, items in unpinned_in_markdown(text)
+    ]
+
+
+def check_unpinned_mcp(path: Path, text: str) -> List[AnalysisIssue]:
+    """SKILL005 for the servers of a ``.mcp.json``; raises ``ValueError`` on invalid JSON."""
+    return [
+        _unpinned_issue(path, line, f"MCP server '{server}' starts with", [item], text)
+        for server, item, line in unpinned_in_mcp(text)
+    ]
+
+
 def _bundled(skill_md: Path, count: int) -> AnalysisIssue:
     noun = "file" if count == 1 else "files"
     return _issue(
@@ -307,6 +358,10 @@ def coverage_summary(meta: Dict[str, Any]) -> str:
     text = f"Agent skills (skill-security): {len(skills)} {noun}, {read} files read"
     if excluded:
         text += f", {excluded} excluded by your patterns"
+    configs = meta.get("mcp_configs") or []
+    if configs:
+        text += f", {sum(bool(c.get('read')) for c in configs)} {MCP_FILE} read"
+        not_read += sum(not c.get("read") for c in configs)
     if not_read:
         text += f", {not_read} not read: review INCOMPLETE (see Not analyzed)"
     return text
@@ -375,10 +430,13 @@ class SkillSecurityAnalyzer:
         # Filled by ``analyze_project``; read by the engine.
         self.not_analyzed: List[Dict[str, Any]] = []
         self.coverage: List[Dict[str, Any]] = []
+        self.mcp_coverage: List[Dict[str, Any]] = []
+        self._configs: FrozenSet[Path] = frozenset()
 
     def analyze_project(self, project_root: Path) -> List[AnalysisIssue]:
         self.not_analyzed = []
         self.coverage = []
+        self.mcp_coverage = []
         if not self.skill_rules:
             return []
         root = Path(project_root).resolve()
@@ -386,8 +444,13 @@ class SkillSecurityAnalyzer:
             return []
         issues: List[AnalysisIssue] = []
         seen: Set[Path] = set()
-        for skill_dir in self._skill_dirs(root):
+        configs: List[Path] = []
+        skill_dirs = list(self._skill_dirs(root, configs))
+        self._configs = frozenset(configs)
+        for skill_dir in skill_dirs:
             issues.extend(self._analyze_skill(skill_dir, root, seen))
+        for config in configs:
+            issues.extend(self._analyze_mcp(config))
         return issues
 
     def _discovery_patterns(self) -> List[str]:
@@ -401,7 +464,8 @@ class SkillSecurityAnalyzer:
         defaults = [p for p in DEFAULT_EXCLUDES if p.strip("/") != NODE_MODULES]
         return defaults + list(self.exclude_patterns)
 
-    def _skill_dirs(self, root: Path) -> Iterator[Path]:
+    def _skill_dirs(self, root: Path, configs: List[Path]) -> Iterator[Path]:
+        """Skill directories; the ``.mcp.json`` files met on the way go to ``configs``."""
         from hefesto.core.analyzer_engine import path_is_excluded
 
         patterns = self._discovery_patterns()
@@ -414,8 +478,24 @@ class SkillSecurityAnalyzer:
         for dirpath, dirnames, filenames in os.walk(root):
             base = Path(dirpath)
             dirnames[:] = sorted(d for d in dirnames if keep(base, d))
+            rel = base.relative_to(root).parts
+            if MCP_FILE in filenames and not path_is_excluded(rel + (MCP_FILE,), patterns):
+                configs.append(base / MCP_FILE)
             if SKILL_FILE in filenames:
                 yield base
+
+    def _analyze_mcp(self, path: Path) -> List[AnalysisIssue]:
+        """SKILL005 for one ``.mcp.json``; one that is not valid JSON was not analyzed."""
+        issues: List[AnalysisIssue] = []
+        text = self._read(path)
+        if text is not None:
+            try:
+                issues = check_unpinned_mcp(path, text)
+            except (ValueError, RecursionError):
+                self._not_read(path, REASON_MCP_INVALID)
+                text = None
+        self.mcp_coverage.append({"path": str(path), "read": text is not None})
+        return issues
 
     def _not_read(self, path: Path, reason: str, **extra: Any) -> None:
         self.not_analyzed.append({"path": str(path), "reason": reason, **extra})
@@ -446,7 +526,8 @@ class SkillSecurityAnalyzer:
         loaders, js_read, js_over = self._scan(walk, seen)
         issues.extend(loaders)
         for link in walk.symlinks:
-            self._not_read(link, REASON_SYMLINK)
+            if link not in self._configs:  # _analyze_mcp reports those
+                self._not_read(link, REASON_SYMLINK)
         if js_over:
             self._not_read(skill_dir, REASON_LIMIT, limit=MAX_FILES_PER_SKILL, count=js_over)
         if walk.bundled:
@@ -467,7 +548,8 @@ class SkillSecurityAnalyzer:
         if text is None:
             return [], 0
         found = check_skill_md(skill_md, text)
-        return ([found] if found is not None else []), 1
+        issues = [found] if found is not None else []
+        return issues + check_unpinned_skill(skill_md, text), 1
 
     def _scan(self, walk: _Walk, seen: Set[Path]) -> Tuple[List[AnalysisIssue], int, int]:
         """SKILL002/SKILL004 findings, JavaScript files read, files past the limit."""
@@ -500,9 +582,13 @@ __all__ = [
     "REASON_NOT_REGULAR",
     "REASON_SYMLINK",
     "REASON_TOO_LARGE",
+    "MCP_FILE",
+    "REASON_MCP_INVALID",
     "SKILL_FILE",
     "SkillSecurityAnalyzer",
     "check_js",
     "check_skill_md",
+    "check_unpinned_mcp",
+    "check_unpinned_skill",
     "coverage_summary",
 ]
