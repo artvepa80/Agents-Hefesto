@@ -635,6 +635,25 @@ def test_an_unprefixed_systsin_reaches_the_tso_step_of_the_proc(tmp_path):
     assert edges(lin, "EXEC_PGM") == [(step, "program:B", "", "IKJEFT01")]
 
 
+def test_jobs_are_cut_at_job_cards():
+    # A JOB card starts a job; one with no name takes the file's name. Statements before the
+    # first JOB card belong to no job.
+    text = jcl(
+        "//STRAY    EXEC PGM=IEFBR14",
+        "//JOBA     JOB (ACCT)",
+        "//A1       EXEC PGM=IEFBR14",
+        "//A2       EXEC PGM=IEFBR14",
+        "//         JOB (ACCT)",
+        "//B1       EXEC PGM=IEFBR14",
+    )
+    model = build_model([("jcl/twojobs.jcl", text)])
+    assert [(j.name, j.line, [s.name for s in j.steps]) for j in model.jobs] == [
+        ("JOBA", 2, ["A1", "A2"]),
+        ("TWOJOBS", 5, ["B1"]),
+    ]
+    assert [r.path for r in model.steps] == ["JOBA.A1", "JOBA.A2", "TWOJOBS.B1"]
+
+
 def test_in_stream_proc_and_include(tmp_path):
     lin = lineage(
         tmp_path,

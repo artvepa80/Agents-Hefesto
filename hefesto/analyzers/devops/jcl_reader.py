@@ -513,6 +513,34 @@ class _Expander:
         return body
 
 
+def _job_chunks(stmts: List[Stmt], path: str) -> List[Tuple[Job, List[Stmt]]]:
+    """Cut a file's statements at its JOB cards: each job with the statements after its card.
+
+    A JOB card with no name takes the file's name; statements before the first
+    card belong to no job.
+    """
+    chunks: List[Tuple[Job, List[Stmt]]] = []
+    for stmt in stmts:
+        if stmt.op == "JOB":
+            chunks.append((Job(stmt.name or Path(path).stem.upper(), stmt.line, path), []))
+        elif chunks:
+            chunks[-1][1].append(stmt)
+    return chunks
+
+
+def _report_include_misses(
+    expander: _Expander, jobs: List[Job], path: str, misses: List[Stmt]
+) -> None:
+    """Report the file's ``INCLUDE`` members that are not in the scan, under its last job."""
+    owner = next((j for j in reversed(jobs) if j.file == path), None)
+    if owner is None:
+        return
+    for stmt in misses:
+        member = (stmt.keyword("MEMBER") or "").upper()
+        entry = Unresolved("INCLUDE", "", member, "include_not_found", stmt.file, stmt.line)
+        expander.unresolved.append((owner, "", entry))
+
+
 def build_model(sources: Sequence[Tuple[str, str]]) -> JclModel:
     """Jobs, expanded steps and unresolved entries of the JCL ``sources``."""
     lib = JclLibrary(sources)
@@ -522,24 +550,10 @@ def build_model(sources: Sequence[Tuple[str, str]]) -> JclModel:
         if not source.has_job:
             continue
         misses: List[Stmt] = []
-        stmts = _spliced(lib, source.stmts, misses)
-        local, rest = _proc_bodies(stmts)
-        current: Optional[Job] = None
-        chunks: List[Tuple[Job, List[Stmt]]] = []
-        for stmt in rest:
-            if stmt.op == "JOB":
-                current = Job(stmt.name or Path(source.path).stem.upper(), stmt.line, source.path)
-                jobs.append(current)
-                chunks.append((current, []))
-            elif current is not None:
-                chunks[-1][1].append(stmt)
-        for stmt in misses:
-            owner = next((j for j in reversed(jobs) if j.file == source.path), None)
-            if owner is None:
-                continue
-            member = (stmt.keyword("MEMBER") or "").upper()
-            entry = Unresolved("INCLUDE", "", member, "include_not_found", stmt.file, stmt.line)
-            expander.unresolved.append((owner, "", entry))
+        local, rest = _proc_bodies(_spliced(lib, source.stmts, misses))
+        chunks = _job_chunks(rest, source.path)
+        jobs.extend(job for job, _ in chunks)
+        _report_include_misses(expander, jobs, source.path, misses)
         for job, body in chunks:
             job.steps = _steps(body)
             expander.expand(job, job.steps, job.name, local, ())
