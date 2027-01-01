@@ -527,6 +527,114 @@ def test_an_override_replaces_the_data_set_only_when_it_codes_one(override, sysi
     assert _miep_dds(override)[-1] == ("SYSIN", sysin)
 
 
+# A DD with no procedure step name after an EXEC of a PROC. IBM, "Adding an OUTPUT JCL or DD
+# statement": "the statement is added to the step named in the previous OUTPUT JCL or DD
+# statement that named a step. If no previous statements named steps, the statement is added
+# to the first step in the procedure." It is added even when the step has a DD of that name:
+# z/OS then allocates both and "directs all references to the first DD statement in the step"
+# ("Name field").
+TWOP = (
+    "//TWOP     PROC",
+    "//PS1      EXEC PGM=IDCAMS",
+    "//SYSIN    DD DSN=TWO.CTL,DISP=SHR",
+    "//PS2      EXEC PGM=IEBGENER",
+    "//SYSUT1   DD DSN=TWO.IN,DISP=SHR",
+    "//         PEND",
+)
+
+
+def _twop(*dds: str):
+    return build_model([("a.jcl", jcl("//TWOJOB   JOB", *TWOP, "//S1       EXEC TWOP", *dds))])
+
+
+def test_a_dd_with_no_proc_step_name_goes_to_the_step_named_before_it_or_the_first():
+    model = _twop(
+        "//V        DD DSN=TWO.V,DISP=SHR",
+        "//PS2.X    DD DSN=TWO.X,DISP=SHR",
+        "//Y        DD DSN=TWO.Y,DISP=SHR",
+        "//         DD DSN=TWO.Y2,DISP=SHR",
+        "//PS1.Z    DD DSN=TWO.Z,DISP=SHR",
+        "//W        DD DSN=TWO.W,DISP=SHR",
+    )
+    assert _dds(model, "TWOJOB.S1.PS1") == [
+        ("SYSIN", "TWO.CTL"),
+        ("V", "TWO.V"),
+        ("Z", "TWO.Z"),
+        ("W", "TWO.W"),
+    ]
+    assert _dds(model, "TWOJOB.S1.PS2") == [
+        ("SYSUT1", "TWO.IN"),
+        ("X", "TWO.X"),
+        ("Y", "TWO.Y"),
+        ("Y", "TWO.Y2"),
+    ]
+
+
+def test_a_dd_with_no_proc_step_name_is_added_even_when_the_step_has_that_name():
+    # With the step name it overrides the PROC's DD; without it, it is added after it.
+    assert _dds(_twop("//PS1.SYSIN DD DSN=TWO.CTL2"), "TWOJOB.S1.PS1") == [("SYSIN", "TWO.CTL2")]
+    assert _dds(_twop("//SYSIN    DD DSN=TWO.CTL2"), "TWOJOB.S1.PS1") == [
+        ("SYSIN", "TWO.CTL"),
+        ("SYSIN", "TWO.CTL2"),
+    ]
+
+
+def test_dds_of_a_proc_call_that_is_not_expanded_stay_on_the_calling_step():
+    job = jcl(
+        "//TWOJOB   JOB",
+        "//S1       EXEC PROC=MISSING",
+        "//X        DD DSN=TWO.X,DISP=SHR",
+        "//         DD DSN=TWO.X2,DISP=SHR",
+        "//PS.Y     DD DSN=TWO.Y,DISP=SHR",
+    )
+    assert _dds(build_model([("a.jcl", job)]), "TWOJOB.S1") == [("X", "TWO.X"), ("X", "TWO.X2")]
+
+
+def test_loadtbl_adds_its_dds_to_the_only_step_of_dsnuproc(tmp_path):
+    # The shape of LOADTBL in the COBOL Programming Course: DSNUPROC has one step and no
+    # TBLRECS or SYSIN DD, and the job codes both without a procedure step name.
+    lin = lineage(
+        tmp_path,
+        {
+            "jclproc/DSNUPROC.jcl": jcl(
+                "//DSNUPROC PROC LIB='DSNC10.SDSNLOAD',SYSTEM=DBCG",
+                "//DSNUPROC EXEC PGM=DSNUTILB,PARM='&SYSTEM'",
+                "//STEPLIB  DD   DSN=&LIB,DISP=SHR",
+                "//SYSPRINT DD   SYSOUT=*",
+            ),
+            "jcl/LOADTBL.jcl": jcl(
+                "//LOADTBL JOB 1,NOTIFY=&SYSUID",
+                "//LOAD    EXEC DSNUPROC,PARM='DBCG,Z99'",
+                "//TBLRECS  DD  DSN=ZOS.PUBLIC.SEQ.DATA,DISP=SHR",
+                "//SYSIN    DD  *",
+                "  LOAD DATA INDDN(TBLRECS) INTO TABLE T",
+                "/*",
+            ),
+        },
+    )
+    step = f"jcl_step:LOADTBL.LOAD.DSNUPROC@{tmp_path / 'jcl/LOADTBL.jcl'}"
+    assert edges(lin, "DD_DATASET") == [(step, "dataset:ZOS.PUBLIC.SEQ.DATA", "TBLRECS", "")]
+    (edge,) = [e for e in lin["edges"] if e["kind"] == "DD_DATASET"]
+    assert (Path(edge["source_file"]).name, edge["line"]) == ("LOADTBL.jcl", 3)
+
+
+def test_an_unprefixed_systsin_reaches_the_tso_step_of_the_proc(tmp_path):
+    lin = lineage(
+        tmp_path,
+        {
+            "B.cbl": prog("B"),
+            "proc/TSOP.prc": jcl(
+                "//TSOP     PROC", "//TSO      EXEC PGM=IKJEFT01", "//SYSTSPRT DD SYSOUT=*"
+            ),
+            "a.jcl": jcl(
+                JOB, "//S1       EXEC TSOP", "//SYSTSIN  DD *", "  RUN PROGRAM(B) PLAN(BP)", "/*"
+            ),
+        },
+    )
+    step = f"jcl_step:PAYJOB.S1.TSO@{tmp_path / 'a.jcl'}"
+    assert edges(lin, "EXEC_PGM") == [(step, "program:B", "", "IKJEFT01")]
+
+
 def test_in_stream_proc_and_include(tmp_path):
     lin = lineage(
         tmp_path,

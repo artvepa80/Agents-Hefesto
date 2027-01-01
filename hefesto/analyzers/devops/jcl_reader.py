@@ -2,10 +2,11 @@
 
 Reads ``.jcl``, ``.prc`` and ``.proc`` files into jobs and steps. PROC calls
 are expanded with the PROCs found in the scanned tree (in-stream first, then
-cataloged members by PROC label or file name), ``STEP.DD`` overrides are
-applied as z/OS applies them (see :func:`_override_dd`), and ``INCLUDE
-MEMBER=`` is spliced in when the member is in the tree. Names are taken
-literally: symbols (``&X``) are never substituted.
+cataloged members by PROC label or file name), the calling step's DDs are
+applied to the PROC's steps as z/OS applies them (see :func:`_add_override`
+and :func:`_override_dd`), and ``INCLUDE MEMBER=`` is spliced in when the
+member is in the tree. Names are taken literally: symbols (``&X``) are never
+substituted.
 
 This module only reads JCL. The graph (nodes, edges, classes) is built in
 :mod:`hefesto.analyzers.devops.cobol_lineage`. JCL is not a registered
@@ -18,7 +19,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 JCL_SUFFIXES = (".jcl", ".prc", ".proc")
 
@@ -112,6 +113,14 @@ class DD:
     codes_source: bool = True
 
 
+class ProcOverride(NamedTuple):
+    """DDs a PROC call codes for one PROC step: a named DD and the unnamed ones after it."""
+
+    step: Optional[str]  # the PROC step; None: the first one
+    dds: List[DD]
+    add: bool  # coded with no procedure step name: added, never an override
+
+
 @dataclass
 class Step:
     name: str
@@ -121,8 +130,8 @@ class Step:
     proc: Optional[str]
     parm: Optional[str]
     dds: List[DD] = field(default_factory=list)
-    # (PROC step name, the overriding DD and the unnamed DDs concatenated to it)
-    overrides: List[Tuple[str, List[DD]]] = field(default_factory=list)
+    # For a PROC call: its DDs, in the order coded, as they apply to the PROC's steps
+    overrides: List[ProcOverride] = field(default_factory=list)
 
 
 @dataclass
@@ -346,7 +355,7 @@ def _steps(stmts: Iterable[Stmt]) -> List[Step]:
             dsn = stmt.keyword("DSN") or stmt.keyword("DSNAME")
             dd = DD(name, stmt.line, stmt.file, dsn.upper() if dsn else None, stmt.data)
             step = steps[-1]
-            if "." in name and step.proc:
+            if step.proc and name:
                 _add_override(step, stmt, dd)
             else:
                 step.dds.append(dd)
@@ -354,15 +363,23 @@ def _steps(stmts: Iterable[Stmt]) -> List[Step]:
 
 
 def _add_override(step: Step, stmt: Stmt, dd: DD) -> None:
-    """File a ``PROCSTEP.DDNAME`` DD of a PROC call under the step's overrides.
+    """File a DD of a PROC call under the step's overrides.
 
-    A named one starts an override group; the unnamed DDs after it join that
-    group, as the rest of its concatenation.
+    A named DD starts a group; the unnamed DDs after it join that group, as the
+    rest of its concatenation. ``PROCSTEP.DDNAME`` overrides (or adds) that DD
+    of the PROC step. As in z/OS, a DD with no procedure step name is added to
+    the step named by the previous DD that named one, else to the first step,
+    even when that step has a DD of that name (z/OS then refers to the first).
+    It is also kept on the calling step, for a PROC that is not expanded.
     """
-    proc_step, _, dd_name = dd.name.partition(".")
+    target, dot, dd_name = dd.name.partition(".")
+    if not dot:
+        step.dds.append(dd)
+        dd_name = dd.name
     if stmt.name:
-        step.overrides.append((proc_step, []))
-    step.overrides[-1][1].append(replace(dd, name=dd_name, codes_source=_codes_source(stmt)))
+        named = target if dot else (step.overrides[-1].step if step.overrides else None)
+        step.overrides.append(ProcOverride(named, [], add=not dot))
+    step.overrides[-1].dds.append(replace(dd, name=dd_name, codes_source=_codes_source(stmt)))
 
 
 # Where a DD's data comes from: a data set name, in-stream data, DUMMY, SYSOUT,
@@ -400,16 +417,16 @@ def _cataloged_body(stmts: List[Stmt]) -> List[Stmt]:
     return [s for s in stmts if s.op not in ("PROC", "PEND")]
 
 
-def _apply_overrides(proc_steps: List[Step], overrides: List[Tuple[str, List[DD]]]) -> None:
-    """Apply a calling step's ``PROCSTEP.DDNAME`` overrides to the PROC's steps, in order."""
-    for proc_step in proc_steps:
-        for target, group in overrides:
-            if target == proc_step.name:
-                _override_dd(proc_step, group)
+def _apply_overrides(proc_steps: List[Step], overrides: List[ProcOverride]) -> None:
+    """Apply a calling step's DDs to the PROC's steps, in the order they were coded."""
+    for index, proc_step in enumerate(proc_steps):
+        for override in overrides:
+            if override.step == proc_step.name or (override.step is None and index == 0):
+                _override_dd(proc_step, override)
 
 
-def _override_dd(proc_step: Step, group: List[DD]) -> None:
-    """Apply one override group (a ``PROCSTEP.DDNAME`` DD and its concatenation) to the step.
+def _override_dd(proc_step: Step, override: ProcOverride) -> None:
+    """Apply one group of a PROC call's DDs (a named DD and its concatenation) to the step.
 
     As in z/OS, the n-th DD of the group overrides the n-th DD of that name in
     the step. An override merges its parameters with the PROC's, so it replaces
@@ -417,9 +434,12 @@ def _override_dd(proc_step: Step, group: List[DD]) -> None:
     ``*``, ``DATA``, ``DUMMY``, ``SYSOUT``, ``PATH`` or ``DDNAME``); one that
     codes none of them (``DISP``, ``UNIT``, a blank operand, ...) leaves the
     DD's data set as it is. DDs past the end of the concatenation are added to
-    it, and a name the step does not have is added at the end of the step.
+    it, and a name the step does not have is added at the end of the step, as
+    is every DD of a group coded with no procedure step name.
     """
-    places = [i for i, d in enumerate(proc_step.dds) if d.name == group[0].name]
+    group = override.dds
+    name = group[0].name
+    places = [] if override.add else [i for i, d in enumerate(proc_step.dds) if d.name == name]
     for place, dd in zip(places, group):
         if dd.codes_source:
             proc_step.dds[place] = dd
