@@ -16,7 +16,19 @@ from __future__ import annotations
 import json
 import re
 import shlex
-from typing import Any, Callable, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
+from bisect import bisect_left
+from typing import (
+    AbstractSet,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 
 class Unpinned(NamedTuple):
@@ -308,18 +320,18 @@ def _closes(line: str, fence: str) -> bool:
 
 def _join_lines(block: Iterator[Tuple[int, str]]) -> List[Tuple[int, str]]:
     """Lines of a code block, with backslash continuations joined to their first line."""
-    joined: List[Tuple[int, str]] = []
+    joined: List[Tuple[int, List[str]]] = []
     open_line = False
     for number, line in block:
         text = line.rstrip()
         more = text.endswith("\\")
         text = text[:-1] if more else text
         if open_line:
-            joined[-1] = (joined[-1][0], f"{joined[-1][1]} {text}")
+            joined[-1][1].append(text)
         else:
-            joined.append((number, text))
+            joined.append((number, [text]))
         open_line = more
-    return joined
+    return [(number, " ".join(parts)) for number, parts in joined]
 
 
 def _until_close(lines: Iterator[Tuple[int, str]], fence: str) -> Iterator[Tuple[int, str]]:
@@ -386,13 +398,32 @@ def _server_command(entry: Dict[str, Any]) -> List[str]:
     return [word[:_MAX_COMMAND] for word in words]
 
 
-def _find_from(text: str, value: str, start: int) -> int:
-    """Offset of a JSON string in the text from ``start``, else ``start``."""
-    for ascii_only in (False, True):
-        at = text.find(json.dumps(value, ensure_ascii=ascii_only), start)
-        if at >= 0:
-            return at
-    return start
+# A string, or a line break: JSON has none inside a string.
+_JSON_TOKEN = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)"|\n')
+
+_Place = Tuple[int, int]  # offset in the text, line
+
+
+def _places(text: str, wanted: AbstractSet[str]) -> Dict[str, List[_Place]]:
+    """Where each wanted string is written in a valid JSON text, in order; one pass."""
+    places: Dict[str, List[_Place]] = {}
+    line = 1
+    for token in _JSON_TOKEN.finditer(text):
+        value = token.group(1)
+        if value is None:
+            line += 1
+            continue
+        if "\\" in value:
+            value = json.loads(token.group(0))
+        if value in wanted:
+            places.setdefault(value, []).append((token.start(), line))
+    return places
+
+
+def _first_from(places: List[_Place], start: _Place) -> _Place:
+    """The first place at or after ``start``, else ``start``."""
+    index = bisect_left(places, start)
+    return places[index] if index < len(places) else start
 
 
 def unpinned_in_mcp(text: str) -> List[Tuple[str, Unpinned, int]]:
@@ -401,13 +432,19 @@ def unpinned_in_mcp(text: str) -> List[Tuple[str, Unpinned, int]]:
     Raises ``ValueError`` or ``RecursionError`` when the text is not JSON that can be read.
     """
     text = text.lstrip("\ufeff")
+    servers = _servers(json.loads(text))
+    found = {name: _match(_server_command(entry)) for name, entry in servers.items()}
+    packages = {item.package for items in found.values() for item in items}
+    if not packages:
+        return []
+    places = _places(text, packages | found.keys())
     result = []
-    position = 0
-    for name, entry in _servers(json.loads(text)).items():
-        position = _find_from(text, name, position)
-        for item in _match(_server_command(entry)):
-            at = _find_from(text, item.package, position)
-            result.append((name, item, text.count("\n", 0, at) + 1))
+    position = (0, 1)
+    for name, items in found.items():
+        position = _first_from(places.get(name, []), position)
+        for item in items:
+            _, line = _first_from(places.get(item.package, []), position)
+            result.append((name, item, line))
     return result
 
 
