@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import json
 import socket
+import sys
 import time
 from pathlib import Path
 from typing import Dict, List
@@ -16,7 +17,11 @@ import pytest
 from click.testing import CliRunner
 
 from hefesto.analyzers import skill_security
-from hefesto.analyzers.skill_security import SkillSecurityAnalyzer
+from hefesto.analyzers.skill_security import (
+    SkillSecurityAnalyzer,
+    check_unpinned_mcp,
+    check_unpinned_skill,
+)
 from hefesto.analyzers.unpinned_commands import unpinned_in_command, unpinned_in_mcp
 from hefesto.cli.main import cli
 
@@ -379,6 +384,87 @@ def test_long_lines_take_seconds_not_minutes(tmp_path: Path, body: str) -> None:
     start = time.perf_counter()
     _found(_tree(tmp_path, {"s/SKILL.md": _skill(body)}))
     assert time.perf_counter() - start < 10
+
+
+def _config(servers: int, command: str = "npx", escaped: bool = False) -> str:
+    entries = {f"srv{i}": {"command": command, "args": [f"pkg{i}"]} for i in range(servers)}
+    text = json.dumps({"mcpServers": entries}, indent=1)
+    return text.replace('"srv', '"\\u0073rv') if escaped else text
+
+
+def _passes_over_the_file(check, text: str) -> int:
+    """How many string methods ``check`` calls on a text about as long as the file.
+
+    Each one can read the whole file, so a number that grows with the findings or the
+    servers means quadratic time. Unlike a time limit, it is the same on any machine.
+    """
+    calls = []
+
+    def count(_frame, event, function) -> None:
+        owner = getattr(function, "__self__", None)
+        if event == "c_call" and isinstance(owner, str) and len(owner) > len(text) // 2:
+            calls.append(function.__name__)
+
+    previous = sys.getprofile()
+    sys.setprofile(count)
+    try:
+        check(Path("x"), text)
+    finally:
+        sys.setprofile(previous)
+    return len(calls)
+
+
+@pytest.mark.parametrize(
+    "check, build",
+    [
+        (check_unpinned_mcp, _config),
+        (check_unpinned_mcp, lambda n: _config(n, escaped=True)),
+        (check_unpinned_mcp, lambda n: _config(n, command="node", escaped=True)),  # no finding
+        (check_unpinned_mcp, lambda n: _mcp("pip", "install", *(f"pkg{i}" for i in range(n)))),
+        (check_unpinned_skill, lambda n: "".join(f"`npx pkg{i}`\n" for i in range(n))),
+    ],
+    ids=["servers", "escaped-names", "no-findings", "one-server", "skill-md"],
+)
+def test_the_file_is_not_read_again_for_each_finding(check, build) -> None:
+    assert _passes_over_the_file(check, build(200)) == _passes_over_the_file(check, build(50))
+
+
+@pytest.mark.parametrize("escape", ["name", "package"])
+def test_mcp_line_is_right_when_the_file_escapes_the_text(escape: str) -> None:
+    text = _config(3)
+    written = {"name": '"srv2"', "package": '"pkg2"'}[escape]
+    text = text.replace(written, '"\\u00' + f"{ord(written[1]):02x}" + written[2:])
+    lines = [line for _, _, line in unpinned_in_mcp(text)]
+    assert [json.loads(text.splitlines()[n - 1]) for n in lines] == ["pkg0", "pkg1", "pkg2"]
+
+
+def test_mcp_line_is_not_taken_from_the_end_of_another_string() -> None:
+    entry = {"env": {"MOTTO": 'say "server'}, "command": "npx", "args": ["server"]}
+    text = json.dumps({"mcpServers": {"srv": entry}}, indent=1)
+    ((_, _, line),) = unpinned_in_mcp(text)
+    assert text.splitlines()[line - 1].strip() == '"server"'
+
+
+_PACKAGES = [f"p{i}" for i in range(50_000)]
+
+
+@pytest.mark.parametrize(
+    "name, body",
+    [
+        (".mcp.json", _config(18_000, escaped=True)),
+        (".mcp.json", _mcp("pip", "install", *_PACKAGES)),
+        (".mcp.json", _mcp("pip", "install", *_PACKAGES).replace("srv", "n" * 500_000)),
+        ("s/SKILL.md", _skill("```\nnpx " + "\nnpx ".join(_PACKAGES[:25_000]) + "\n```")),
+        ("s/SKILL.md", _skill("```\n" + "a\\\n" * 600_000 + "```")),
+    ],
+    ids=["escaped-names", "one-server", "long-name", "skill-md", "continuations"],
+)
+def test_many_findings_take_seconds_not_minutes(tmp_path: Path, name: str, body: str) -> None:
+    root = _tree(tmp_path, {name: body})
+    start = time.perf_counter()
+    analyzer, _ = _analyzer(root)
+    assert time.perf_counter() - start < 10
+    assert analyzer.not_analyzed == []
 
 
 def test_control_characters_do_not_reach_the_message(tmp_path: Path) -> None:

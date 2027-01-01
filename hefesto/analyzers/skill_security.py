@@ -236,9 +236,14 @@ def _issue(
     )
 
 
+def _snippets(text: str) -> List[str]:
+    """The snippet of every line, for rules that can report many lines of one file."""
+    return [line.strip()[:200] for line in text.splitlines()]
+
+
 def _snippet(text: str, line: int) -> str:
-    lines = text.splitlines()
-    return lines[line - 1].strip()[:200] if 0 < line <= len(lines) else ""
+    lines = _snippets(text)
+    return lines[line - 1] if 0 < line <= len(lines) else ""
 
 
 def check_js(path: Path, text: str) -> Optional[AnalysisIssue]:
@@ -300,7 +305,7 @@ def _printable(text: str) -> str:
 
 
 def _unpinned_issue(
-    path: Path, line: int, what: str, items: Sequence[Unpinned], text: str
+    path: Path, line: int, what: str, items: Sequence[Unpinned], snippets: Sequence[str]
 ) -> AnalysisIssue:
     names = ", ".join(item.package for item in items)
     return _issue(
@@ -311,22 +316,24 @@ def _unpinned_issue(
         _printable(f"{what} {items[0].tool} without a fixed version: {names}"[:300]),
         "Fix an exact version (pkg@1.2.3 for npx, pkg==1.2.3 for uvx and pip) or, for git, "
         "a commit or version tag. Without one, each run can fetch different code.",
-        _snippet(text, line),
+        snippets[line - 1],
     )
 
 
 def check_unpinned_skill(path: Path, text: str) -> List[AnalysisIssue]:
     """SKILL005 for the commands in ``SKILL.md`` text."""
+    snippets = _snippets(text)
     return [
-        _unpinned_issue(path, line, "SKILL.md uses", items, text)
+        _unpinned_issue(path, line, "SKILL.md uses", items, snippets)
         for line, items in unpinned_in_markdown(text)
     ]
 
 
 def check_unpinned_mcp(path: Path, text: str) -> List[AnalysisIssue]:
     """SKILL005 for the servers of a ``.mcp.json``; raises ``ValueError`` on invalid JSON."""
-    return [
-        _unpinned_issue(path, line, f"MCP server '{server}' starts with", [item], text)
+    snippets = _snippets(text)
+    return [  # the message is cut at 300 characters: a longer name is not copied each time
+        _unpinned_issue(path, line, f"MCP server '{server[:300]}' starts with", [item], snippets)
         for server, item, line in unpinned_in_mcp(text)
     ]
 
